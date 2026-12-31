@@ -43,20 +43,26 @@ def _git_provenance(repo_dir: pathlib.Path) -> dict[str, Any]:
         return {"git_sha": "unknown", "git_dirty": True}
 
 
-def run_auditor_benchmark(n_seeds: int = 30, token_budget: int = 900) -> dict[str, Any]:
-    """Compare ActiveCorpusExplorer strategies across matched seeds on noisy + contradiction corpora."""
-    strategies = ("c_q_active", "sequential", "random", "longest_first")
+def run_auditor_benchmark(n_seeds: int = 30, budget_fraction: float = 0.45) -> dict[str, Any]:
+    """Compare ActiveCorpusExplorer strategies across matched seeds under tight ~45% corpus budgets (H1)."""
+    strategies = ("c_q_active", "sequential", "random", "longest_first", "shortest_first", "tfidf_novelty")
     regimes_audit = ("contradiction_audit", "boilerplate_noisy_tv")
     per_reg: dict[str, Any] = {}
 
     for regime in regimes_audit:
         by_strat: dict[str, list[dict[str, Any]]] = {s: [] for s in strategies}
+        budgets_used: list[int] = []
         for seed in range(n_seeds):
             docs, _ = generate_benchmark_instance(regime, seed=seed, n_queries=4)
+            corpus_tokens = sum(d.tokens for d in docs)
+            # Tight fractional reading budget so every strategy must genuinely prioritize!
+            budget = max(120, round(corpus_tokens * budget_fraction))
+            budgets_used.append(budget)
             for strat in strategies:
                 exp = ActiveCorpusExplorer(docs, seed=seed)
-                rep = exp.explore(token_budget=token_budget, strategy=strat)
+                rep = exp.explore(token_budget=budget, strategy=strat)
                 rep["seed"] = seed
+                rep["corpus_tokens"] = corpus_tokens
                 by_strat[strat].append(rep)
 
         strat_summary: dict[str, Any] = {}
@@ -73,12 +79,11 @@ def run_auditor_benchmark(n_seeds: int = 30, token_budget: int = 900) -> dict[st
                 "noise_docs_read_ratio": iqm_bootstrap([float(r["noise_docs_read_ratio"]) for r in rows]),
             }
 
-        # Paired Wilcoxon: c_q_active vs each baseline on key metric
         target_metric = "contradictions_resolved" if regime == "contradiction_audit" else "unique_claims"
         contrasts: list[dict[str, Any]] = []
         a_vals = np.array([float(r[target_metric]) for r in by_strat["c_q_active"]])
         a_noise = np.array([float(r["noise_docs_read_ratio"]) for r in by_strat["c_q_active"]])
-        for base in ("sequential", "random", "longest_first"):
+        for base in ("sequential", "random", "longest_first", "shortest_first", "tfidf_novelty"):
             b_vals = np.array([float(r[target_metric]) for r in by_strat[base]])
             b_noise = np.array([float(r["noise_docs_read_ratio"]) for r in by_strat[base]])
             p_m = (
@@ -103,12 +108,21 @@ def run_auditor_benchmark(n_seeds: int = 30, token_budget: int = 900) -> dict[st
                     "noise_p_raw": p_n,
                 }
             )
-        adj = adjust_pvalues([c["p_raw"] for c in contrasts])
-        for c, ph, pbh in zip(contrasts, adj["holm"], adj["bh_fdr"], strict=True):
+        adj_m = adjust_pvalues([c["p_raw"] for c in contrasts])
+        adj_n = adjust_pvalues([c["noise_p_raw"] for c in contrasts])
+        for c, ph, pbh, nph, npbh in zip(
+            contrasts, adj_m["holm"], adj_m["bh_fdr"], adj_n["holm"], adj_n["bh_fdr"], strict=True
+        ):
             c["p_holm"] = ph
             c["p_bh_fdr"] = pbh
-        per_reg[regime] = {"strategies": strat_summary, "paired_wilcoxon_vs_c_q_active": contrasts}
-    return {"token_budget": token_budget, "n_seeds": n_seeds, "regimes": per_reg}
+            c["noise_p_holm"] = nph
+            c["noise_p_bh_fdr"] = npbh
+        per_reg[regime] = {
+            "mean_budget_tokens": float(np.mean(budgets_used)),
+            "strategies": strat_summary,
+            "paired_wilcoxon_vs_c_q_active": contrasts,
+        }
+    return {"budget_fraction": budget_fraction, "n_seeds": n_seeds, "regimes": per_reg}
 
 
 def main() -> None:
@@ -118,7 +132,7 @@ def main() -> None:
     parser.add_argument("--queries-per-seed", type=int, default=4)
     parser.add_argument("--max-steps", type=int, default=5)
     parser.add_argument("--budget", type=int, default=1200)
-    parser.add_argument("--auditor-budget", type=int, default=900)
+    parser.add_argument("--auditor-budget-fraction", type=float, default=0.45)
     parser.add_argument("--allow-dirty", action="store_true")
     args = parser.parse_args()
 
@@ -174,7 +188,7 @@ def main() -> None:
 
     # 3. Active Corpus Explorer & Sheaf Auditor benchmark
     t1 = time.perf_counter()
-    auditor_res = run_auditor_benchmark(n_seeds=args.seeds, token_budget=args.auditor_budget)
+    auditor_res = run_auditor_benchmark(n_seeds=args.seeds, budget_fraction=args.auditor_budget_fraction)
     auditor_res["elapsed_s"] = round(time.perf_counter() - t1, 2)
     auditor_res["git"] = git_meta
     (args.results_dir / "auditor_benchmark.json").write_text(json.dumps(auditor_res, indent=2), encoding="utf-8")

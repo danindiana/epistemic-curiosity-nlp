@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
@@ -12,6 +12,11 @@ from scipy import stats
 
 from epistemic_curiosity_nlp.benchmark import METHODS, PREREGISTERED_CONTRASTS, REGIMES
 from epistemic_curiosity_nlp.types import EpisodeResult
+
+
+def _clamp_std(val: float) -> float:
+    """Clamp floating-point noise standard deviations (< 1e-15) strictly to 0.0."""
+    return 0.0 if val < 1e-15 else float(val)
 
 
 def wilson_ci(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
@@ -62,7 +67,7 @@ def iqm_bootstrap(
 
     point_iqm = _iqm_1d(arr)
     mean_val = float(np.mean(arr))
-    std_val = float(np.std(arr, ddof=1)) if n > 1 else 0.0
+    std_val = _clamp_std(float(np.std(arr, ddof=1))) if n > 1 else 0.0
     med_val = float(np.median(arr))
 
     if n == 1:
@@ -149,6 +154,55 @@ def compute_auroc(labels: Sequence[int], scores: Sequence[float]) -> float:
     return float(u_stat / (n_pos * n_neg))
 
 
+def _seed_bootstrap_auroc(
+    seed_to_records: dict[int, list[dict[str, Any]]],
+    label_fn: Callable[[dict[str, Any]], int],
+    score_fn: Callable[[dict[str, Any]], float],
+    filter_fn: Callable[[dict[str, Any]], bool] | None = None,
+    n_boot: int = 2000,
+    seed: int = 42,
+    ci: float = 0.95,
+) -> tuple[float, float, float]:
+    """Compute pooled AUROC and seed-level cluster bootstrap 95% CI."""
+    seeds = sorted(seed_to_records.keys())
+    per_seed_y: list[np.ndarray] = []
+    per_seed_s: list[np.ndarray] = []
+    all_y: list[int] = []
+    all_s: list[float] = []
+
+    for s in seeds:
+        eps = seed_to_records[s]
+        if filter_fn is not None:
+            eps = [e for e in eps if filter_fn(e)]
+        ys = [int(label_fn(e)) for e in eps]
+        ss = [float(score_fn(e)) for e in eps]
+        per_seed_y.append(np.asarray(ys, dtype=int))
+        per_seed_s.append(np.asarray(ss, dtype=float))
+        all_y.extend(ys)
+        all_s.extend(ss)
+
+    point = compute_auroc(all_y, all_s)
+    n_seeds = len(seeds)
+    if n_seeds <= 1 or not all_y:
+        return (point, point, point)
+
+    rng = np.random.default_rng(seed)
+    boot_vals = np.empty(n_boot, dtype=float)
+    for b in range(n_boot):
+        drawn = rng.integers(0, n_seeds, size=n_seeds)
+        y_parts = [per_seed_y[int(i)] for i in drawn if per_seed_y[int(i)].size > 0]
+        s_parts = [per_seed_s[int(i)] for i in drawn if per_seed_s[int(i)].size > 0]
+        if not y_parts:
+            boot_vals[b] = 0.5
+        else:
+            boot_vals[b] = compute_auroc(np.concatenate(y_parts), np.concatenate(s_parts))
+
+    alpha = (1.0 - ci) / 2.0
+    lo = float(np.quantile(boot_vals, alpha))
+    hi = float(np.quantile(boot_vals, 1.0 - alpha))
+    return (point, lo, hi)
+
+
 def _paired_wilcoxon_contrast(
     method_a: str,
     method_b: str,
@@ -174,10 +228,15 @@ def _paired_wilcoxon_contrast(
             "wilcoxon_stat": 0.0,
             "rank_biserial_r": 0.0,
             "p_raw": 1.0,
+            "zero_variance_deterministic": True,
         }
 
     vals_a = np.array([seed_map_a[s] for s in common_seeds], dtype=float)
     vals_b = np.array([seed_map_b[s] for s in common_seeds], dtype=float)
+    std_a = _clamp_std(float(np.std(vals_a, ddof=1))) if vals_a.size > 1 else 0.0
+    std_b = _clamp_std(float(np.std(vals_b, ddof=1))) if vals_b.size > 1 else 0.0
+    zero_var_det = bool(std_a == 0.0 and std_b == 0.0)
+
     diffs = vals_a - vals_b
     tol = 1e-12
     wins = int(np.sum(diffs > tol))
@@ -215,6 +274,7 @@ def _paired_wilcoxon_contrast(
         "wilcoxon_stat": stat_val,
         "rank_biserial_r": r_rb,
         "p_raw": p_raw,
+        "zero_variance_deterministic": zero_var_det,
     }
 
 
@@ -227,6 +287,16 @@ def _apply_contrast_adjustments(contrasts: list[dict[str, Any]]) -> list[dict[st
         entry["p_bh_fdr"] = p_bh
         out.append(entry)
     return out
+
+
+def _apply_family_adjustments(entries: list[dict[str, Any]]) -> None:
+    """Attach family-wide Holm-Bonferroni & BH-FDR p-values in place across a full table."""
+    if not entries:
+        return
+    adj = adjust_pvalues([c["p_raw"] for c in entries])
+    for entry, p_holm_fam, p_bh_fam in zip(entries, adj["holm"], adj["bh_fdr"], strict=True):
+        entry["p_holm_family"] = p_holm_fam
+        entry["p_bh_fdr_family"] = p_bh_fam
 
 
 def _normalize_records(records: Sequence[dict[str, Any] | EpisodeResult]) -> list[dict[str, Any]]:
@@ -348,7 +418,6 @@ def summarize_benchmark(
     m_seed_buckets: dict[str, dict[int, list[dict[str, Any]]]] = defaultdict(
         lambda: defaultdict(list)
     )
-    m_all_episodes: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
     for e in norm:
         reg = str(e["regime"])
@@ -356,7 +425,6 @@ def summarize_benchmark(
         s = int(e["seed"])
         rm_seed_buckets[(reg, meth)][s].append(e)
         m_seed_buckets[meth][s].append(e)
-        m_all_episodes[meth].append(e)
 
     by_regime_method: dict[str, dict[str, Any]] = {}
     rm_seed_means: dict[tuple[str, str], dict[str, dict[int, float]]] = {}
@@ -380,11 +448,33 @@ def summarize_benchmark(
         if not bucket:
             continue
         ov_summary, s_means = _aggregate_seed_bucket(bucket)
-        # Pooled abstention AUROC: positive class = unanswerable_boundary, score = final_epistemic
-        eps = m_all_episodes[meth]
-        y_unans = [1 if e["regime"] == "unanswerable_boundary" else 0 for e in eps]
-        eu_scores = [float(e["final_epistemic"]) for e in eps]
-        ov_summary["abstention_auroc"] = compute_auroc(y_unans, eu_scores)
+
+        # Abstention AUROC + seed-level bootstrap 95% CI
+        ab_auroc, ab_lo, ab_hi = _seed_bootstrap_auroc(
+            bucket,
+            label_fn=lambda e: 1 if e["regime"] == "unanswerable_boundary" else 0,
+            score_fn=lambda e: float(e["final_epistemic"]),
+            filter_fn=None,
+            n_boot=2000,
+            seed=101,
+        )
+        ov_summary["abstention_auroc"] = ab_auroc
+        ov_summary["abstention_auroc_ci_low"] = ab_lo
+        ov_summary["abstention_auroc_ci_high"] = ab_hi
+
+        # Selective error AUROC across answerable queries (final_epistemic predicting not exact_match)
+        sel_auroc, sel_lo, sel_hi = _seed_bootstrap_auroc(
+            bucket,
+            label_fn=lambda e: 1 if not bool(e["exact_match"]) else 0,
+            score_fn=lambda e: float(e["final_epistemic"]),
+            filter_fn=lambda e: e["regime"] != "unanswerable_boundary",
+            n_boot=2000,
+            seed=202,
+        )
+        ov_summary["selective_error_auroc"] = sel_auroc
+        ov_summary["selective_error_auroc_ci_low"] = sel_lo
+        ov_summary["selective_error_auroc_ci_high"] = sel_hi
+
         overall_by_method[meth] = ov_summary
         overall_seed_means[meth] = s_means
 
@@ -396,6 +486,7 @@ def summarize_benchmark(
     ]
 
     contrasts_overall: dict[str, list[dict[str, Any]]] = {}
+    overall_family_entries: list[dict[str, Any]] = []
     for metric_key, out_name in (
         ("calibrated_correct", "calibrated_acc"),
         ("distractor_rate", "distractor_rate"),
@@ -410,9 +501,13 @@ def summarize_benchmark(
             )
             for a, b in active_contrasts
         ]
-        contrasts_overall[out_name] = _apply_contrast_adjustments(raw_list)
+        adjusted_list = _apply_contrast_adjustments(raw_list)
+        contrasts_overall[out_name] = adjusted_list
+        overall_family_entries.extend(adjusted_list)
+    _apply_family_adjustments(overall_family_entries)
 
     contrasts_by_regime: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    regime_family_entries: list[dict[str, Any]] = []
     for reg in present_regimes:
         contrasts_by_regime[reg] = {}
         for metric_key, out_name in (
@@ -430,7 +525,10 @@ def summarize_benchmark(
                 for a, b in active_contrasts
                 if (reg, a) in rm_seed_means and (reg, b) in rm_seed_means
             ]
-            contrasts_by_regime[reg][out_name] = _apply_contrast_adjustments(raw_list)
+            adjusted_list = _apply_contrast_adjustments(raw_list)
+            contrasts_by_regime[reg][out_name] = adjusted_list
+            regime_family_entries.extend(adjusted_list)
+    _apply_family_adjustments(regime_family_entries)
 
     return {
         "regimes": present_regimes,

@@ -129,7 +129,11 @@ def main(argv: list[str] | None = None) -> int:
     p_aud = sub.add_parser("audit", help="Actively read and audit documents for sheaf H^1 contradictions.")
     p_aud.add_argument("paths", nargs="+", help="Files or directories to audit (.md, .txt, .json, .jsonl, .pdf).")
     p_aud.add_argument("--budget", type=int, default=2000, help="Reading token budget (default: 2000).")
-    p_aud.add_argument("--strategy", choices=["c_q_active", "sequential", "random", "longest_first"], default="c_q_active")
+    p_aud.add_argument(
+        "--strategy",
+        choices=["c_q_active", "sequential", "random", "longest_first", "shortest_first", "tfidf_novelty"],
+        default="c_q_active",
+    )
     p_aud.add_argument("--chunk-words", type=int, default=180)
     p_aud.add_argument("--seed", type=int, default=42)
     p_aud.add_argument("--json", action="store_true")

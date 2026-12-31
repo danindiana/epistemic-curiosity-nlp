@@ -26,11 +26,14 @@ dependencies = [
   "scipy>=1.13.0",
   "scikit-learn>=1.5.0",
   "sympy>=1.13.0",
-  "matplotlib>=3.9.0",
 ]
 
 [project.optional-dependencies]
+plot = [
+  "matplotlib>=3.9.0",
+]
 dev = [
+  "matplotlib>=3.9.0",
   "pytest>=8.3.0",
   "ruff>=0.7.0",
 ]

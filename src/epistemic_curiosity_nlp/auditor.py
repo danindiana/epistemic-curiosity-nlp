@@ -7,12 +7,14 @@ import json
 import math
 import pathlib
 import re
+import warnings
 from collections import defaultdict
+from dataclasses import asdict
 from typing import Any
 
 import numpy as np
 
-from epistemic_curiosity_nlp.retrieval import HybridFisherRaoIndex
+from epistemic_curiosity_nlp.retrieval import HybridFisherRaoIndex, document_noise_score
 from epistemic_curiosity_nlp.types import ClaimTriple, ContradictionWitness, Document
 from epistemic_curiosity_nlp.uncertainty import (
     cost_normalized_curiosity,
@@ -95,6 +97,43 @@ _MD_BULLET_KV_RE = re.compile(
 )
 _ENTITY_PAT = r"([A-Z][A-Za-z0-9_-]*(?:\s+(?:[A-Z][A-Za-z0-9_-]*|\d+(?:\.\d+)?|of|for|and|in)){0,5})"
 _PRED_PAT = r"([a-zA-Z][a-zA-Z0-9 _/-]{1,36}?)"
+
+# Canonical SI unit conversion table: (raw_unit_key -> (canonical_unit, multiplier))
+# Case-sensitive overrides (e.g., MW vs mW) are checked before lowercasing.
+_UNIT_CONVERSIONS_CASE: dict[str, tuple[str, float]] = {
+    "MW": ("w", 1_000_000.0),
+    "mW": ("w", 0.001),
+    "kW": ("w", 1_000.0),
+    "W": ("w", 1.0),
+}
+_UNIT_CONVERSIONS_LOWER: dict[str, tuple[str, float]] = {
+    "%": ("%", 1.0),
+    "percent": ("%", 1.0),
+    "pct": ("%", 1.0),
+    "us": ("ms", 0.001),
+    "ms": ("ms", 1.0),
+    "msec": ("ms", 1.0),
+    "millisecond": ("ms", 1.0),
+    "milliseconds": ("ms", 1.0),
+    "s": ("ms", 1_000.0),
+    "sec": ("ms", 1_000.0),
+    "secs": ("ms", 1_000.0),
+    "second": ("ms", 1_000.0),
+    "seconds": ("ms", 1_000.0),
+    "hz": ("hz", 1.0),
+    "khz": ("hz", 1_000.0),
+    "mhz": ("hz", 1_000_000.0),
+    "ghz": ("hz", 1_000_000_000.0),
+    "mm": ("m", 0.001),
+    "cm": ("m", 0.01),
+    "m": ("m", 1.0),
+    "km": ("m", 1_000.0),
+    "mg": ("g", 0.001),
+    "g": ("g", 1.0),
+    "kg": ("g", 1_000.0),
+    "kw": ("w", 1_000.0),
+    "w": ("w", 1.0),
+}
 
 # Ordered structured claim extraction patterns: (regex, builder)
 _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -237,7 +276,6 @@ def _normalize_predicate(raw: str) -> str:
     cleaned = raw.strip().lower()
     cleaned = re.sub(r"^(?:a|an|the)\s+", "", cleaned)
     cleaned = re.sub(r"[^a-z0-9]+", "_", cleaned).strip("_")
-    # Singularize common verb forms for consistent matching
     verb_map = {
         "require": "requires",
         "produce": "produces",
@@ -249,9 +287,46 @@ def _normalize_predicate(raw: str) -> str:
     return verb_map.get(cleaned, cleaned)
 
 
+def _format_canonical_float(val: float) -> str:
+    if abs(val - round(val)) <= 1e-9:
+        return str(round(val))
+    return f"{val:.8g}"
+
+
+def _parse_numeric_value(raw_val: str) -> tuple[float, str] | None:
+    """Parse a numeric value + unit and canonicalize standard SI/percentage units."""
+    stripped = raw_val.strip().strip(" .,:;\"'")
+    match = _NUMERIC_UNIT_RE.match(stripped)
+    if not match:
+        return None
+    try:
+        num = float(match.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    unit_raw = match.group(2).strip()
+    if unit_raw in _UNIT_CONVERSIONS_CASE:
+        canon_unit, mult = _UNIT_CONVERSIONS_CASE[unit_raw]
+        return num * mult, canon_unit
+    unit_low = unit_raw.lower()
+    if unit_low in _UNIT_CONVERSIONS_LOWER:
+        canon_unit, mult = _UNIT_CONVERSIONS_LOWER[unit_low]
+        return num * mult, canon_unit
+    return num, unit_low
+
+
 def _normalize_value(raw: str) -> str:
+    """Canonicalize claim values including spacing and SI/percentage units."""
     cleaned = raw.strip().strip(" .,:;\"'")
     cleaned = re.sub(r"\s+", " ", cleaned)
+    parsed = _parse_numeric_value(cleaned)
+    if parsed is not None:
+        num, unit = parsed
+        num_str = _format_canonical_float(num)
+        if not unit:
+            return num_str
+        if unit == "%":
+            return f"{num_str}%"
+        return f"{num_str} {unit}"
     return cleaned.lower()
 
 
@@ -291,7 +366,6 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         if not seg:
             continue
 
-        # Update active section subject on Markdown headings
         heading_match = _MD_HEADING_RE.match(seg)
         if heading_match:
             current_subject = _extract_title_subject(heading_match.group(1))
@@ -299,7 +373,6 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
 
         seg_is_auth = doc_is_auth or text_has_auth_header or bool(_AUTHORITATIVE_RE.search(seg))
 
-        # Separate any trailing negated/superseded parenthetical or clause
         main_clause = _SUPERSEDED_CLAUSE_RE.sub("", seg).strip()
         main_clause = _LEAD_PREFIX_RE.sub("", main_clause).strip()
         if not main_clause:
@@ -310,7 +383,6 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         is_authoritative = seg_is_auth and polarity > 0.0
         confidence = 1.5 if is_authoritative else 1.0
 
-        # Check Markdown bullet key-value first: "- **Metric:** value"
         bullet_match = _MD_BULLET_KV_RE.match(main_clause)
         if bullet_match:
             pred_raw = bullet_match.group(1).strip()
@@ -340,7 +412,6 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     )
             continue
 
-        # Try structured declarative patterns (stop on first high-specificity match per clause)
         for pattern, mode in _STRUCTURED_PATTERNS:
             match = pattern.match(main_clause)
             if not match:
@@ -365,7 +436,6 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             pred_norm = _normalize_predicate(pred_raw)
             val_surface = _clean_value_surface(val_raw)
 
-            # Reject degenerate / noisy matches
             if not subj_surface or not pred_norm or not val_surface:
                 continue
             if len(subj_surface.split()) > 8 or len(pred_norm) > 40 or len(val_surface) > 120:
@@ -398,18 +468,6 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
     return claims
 
 
-def _parse_numeric_value(val_norm: str) -> tuple[float, str] | None:
-    match = _NUMERIC_UNIT_RE.match(val_norm)
-    if not match:
-        return None
-    try:
-        num = float(match.group(1).replace(",", ""))
-    except ValueError:
-        return None
-    unit = match.group(2).strip().lower()
-    return num, unit
-
-
 def _hash_unit_vector(val_norm: str, dim: int = 8) -> np.ndarray:
     digest = hashlib.sha256(val_norm.encode("utf-8")).digest()
     raw = np.array([b - 127.5 for b in digest[:dim]], dtype=np.float64)
@@ -421,51 +479,100 @@ def _hash_unit_vector(val_norm: str, dim: int = 8) -> np.ndarray:
     return raw / norm
 
 
-def _fiber_vectors_for_group(group: list[ClaimTriple]) -> list[np.ndarray]:
-    """Map claims sharing ``(subject_norm, predicate_norm)`` into a common cellular-sheaf fiber."""
-    val_norms = [_normalize_value(c.value) for c in group]
-    parsed = [_parse_numeric_value(v) for v in val_norms]
+def _distinct_doc_vertices(group: list[ClaimTriple]) -> list[ClaimTriple]:
+    """Select one canonical representative claim per distinct document in deterministic order."""
+    by_doc: dict[str, ClaimTriple] = {}
+    for c in group:
+        prev = by_doc.get(c.doc_id)
+        if prev is None:
+            by_doc[c.doc_id] = c
+            continue
+        cur_rank = (1 if c.is_authoritative else 0, 1 if c.polarity > 0 else 0, c.confidence)
+        prev_rank = (1 if prev.is_authoritative else 0, 1 if prev.polarity > 0 else 0, prev.confidence)
+        if cur_rank > prev_rank:
+            by_doc[c.doc_id] = c
+    return [by_doc[doc_id] for doc_id in sorted(by_doc.keys())]
 
-    # Use a 1D normalized numeric fiber when all values parse numerically with the same unit
+
+def _fiber_vectors_for_vertices(vertices: list[ClaimTriple]) -> list[np.ndarray]:
+    """Map document vertices sharing ``(subject_norm, predicate_norm)`` into a common sheaf fiber."""
+    parsed = [_parse_numeric_value(c.value) for c in vertices]
+    val_norms = [_normalize_value(c.value) for c in vertices]
+
     if all(p is not None for p in parsed):
         units = {p[1] for p in parsed if p is not None}
         if len(units) == 1:
             nums = [p[0] for p in parsed if p is not None]
             scale = max(max(abs(x) for x in nums), 1e-6)
             return [
-                np.array([(nums[i] / scale) * (1.0 if group[i].polarity >= 0 else -1.0)], dtype=np.float64)
-                for i in range(len(group))
+                np.array(
+                    [(nums[i] / scale) * (1.0 if vertices[i].polarity >= 0 else -1.0)],
+                    dtype=np.float64,
+                )
+                for i in range(len(vertices))
             ]
 
-    # Otherwise use hash-projected unit vectors with exact-value identity
     return [
-        _hash_unit_vector(val_norms[i]) * (1.0 if group[i].polarity >= 0 else -1.0)
-        for i in range(len(group))
+        _hash_unit_vector(val_norms[i]) * (1.0 if vertices[i].polarity >= 0 else -1.0)
+        for i in range(len(vertices))
     ]
 
 
-def _group_coboundary_energy(group: list[ClaimTriple]) -> float:
-    """Compute sum of squared coboundary edge mismatches across a claim group."""
-    if len(group) <= 1:
-        return 0.0
+def _build_sheaf_coboundary_and_laplacian(
+    vertices: list[ClaimTriple],
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Build explicit cellular-sheaf coboundary ``delta0`` and Sheaf Laplacian ``L = delta0.T @ delta0``.
 
-    fibers = _fiber_vectors_for_group(group)
-    val_norms = [_normalize_value(c.value) for c in group]
-    energy = 0.0
-    n = len(group)
-    for i in range(n):
-        for j in range(i + 1, n):
-            same_val = val_norms[i] == val_norms[j]
-            same_pol = (group[i].polarity >= 0) == (group[j].polarity >= 0)
+    Returns ``(delta0, laplacian, lam_min, normalized_fiber_energy)`` over the complete
+    document co-assertion graph on ``n = len(vertices)`` distinct documents:
+      - Agreeing edge ``(u, v)`` carries restriction map ``(1, -1)``.
+      - Contradicting edge ``(u, v)`` carries twisted restriction map ``(1, +1)``.
+    """
+    n = len(vertices)
+    if n <= 1:
+        empty = np.zeros((0, n), dtype=np.float64)
+        return empty, np.zeros((n, n), dtype=np.float64), 0.0, 0.0
+
+    m_edges = n * (n - 1) // 2
+    delta0 = np.zeros((m_edges, n), dtype=np.float64)
+    val_norms = [_normalize_value(c.value) for c in vertices]
+    fibers = _fiber_vectors_for_vertices(vertices)
+
+    edge_idx = 0
+    fiber_sq_sum = 0.0
+    for u in range(n):
+        for v in range(u + 1, n):
+            same_val = val_norms[u] == val_norms[v]
+            same_pol = (vertices[u].polarity >= 0) == (vertices[v].polarity >= 0)
             if same_val and same_pol:
-                continue
-            diff = fibers[i] - fibers[j]
-            sq = float(np.dot(diff, diff))
-            # Guarantee strictly positive coboundary mismatch for distinct canonical claims
-            if sq <= 1e-9:
-                sq = 1.0
-            energy += sq
-    return float(energy)
+                delta0[edge_idx, u] = 1.0
+                delta0[edge_idx, v] = -1.0
+            else:
+                delta0[edge_idx, u] = 1.0
+                delta0[edge_idx, v] = 1.0
+                diff = fibers[u] - fibers[v]
+                sq = float(np.dot(diff, diff))
+                if sq <= 1e-9:
+                    sq = 1.0
+                fiber_sq_sum += sq
+            edge_idx += 1
+
+    laplacian = delta0.T @ delta0
+    eigvals = np.linalg.eigvalsh(laplacian)
+    lam_min = max(0.0, float(eigvals[0]))
+    norm_fiber_energy = float(fiber_sq_sum / m_edges)
+    return delta0, laplacian, lam_min, norm_fiber_energy
+
+
+def _group_coboundary_energy(group: list[ClaimTriple]) -> float:
+    """Compute exact cellular-sheaf coboundary energy over distinct documents in a claim group."""
+    vertices = _distinct_doc_vertices(group)
+    if len(vertices) <= 1:
+        return 0.0
+    _, _, lam_min, norm_fiber_energy = _build_sheaf_coboundary_and_laplacian(vertices)
+    if lam_min <= 1e-12 and norm_fiber_energy <= 1e-12:
+        return 0.0
+    return float(lam_min + norm_fiber_energy)
 
 
 class SheafConsistencyAuditor:
@@ -485,8 +592,17 @@ class SheafConsistencyAuditor:
             return auth_affirmative
         return group
 
+    def build_sheaf_laplacian(
+        self,
+        group: list[ClaimTriple],
+    ) -> tuple[np.ndarray, np.ndarray, float]:
+        """Construct ``(delta0, L_F, lam_min)`` for a single ``(subject, predicate)`` claim group."""
+        vertices = _distinct_doc_vertices(group)
+        delta0, laplacian, lam_min, _ = _build_sheaf_coboundary_and_laplacian(vertices)
+        return delta0, laplacian, lam_min
+
     def coboundary_energy(self, claims: list[ClaimTriple]) -> float:
-        """Sum of squared coboundary edge mismatches across non-superseded claims sharing ``(subject, predicate)``."""
+        """Sum of cellular-sheaf coboundary energies across non-superseded claim groups."""
         grouped = self._group_claims(claims)
         total_energy = 0.0
         for group in grouped.values():
@@ -495,20 +611,20 @@ class SheafConsistencyAuditor:
         return float(total_energy)
 
     def analyze(self, claims: list[ClaimTriple]) -> list[ContradictionWitness]:
-        """Return all algebraically detected ``H^1`` contradiction witnesses across documents."""
+        """Return all algebraically detected ``H^1`` contradiction witnesses across distinct documents."""
         grouped = self._group_claims(claims)
         witnesses: list[ContradictionWitness] = []
 
         for (subj_norm, pred_norm), group in sorted(grouped.items()):
-            if len(group) <= 1:
+            vertices = _distinct_doc_vertices(group)
+            if len(vertices) <= 1:
                 continue
 
-            # Check if there is any genuine value or polarity disagreement across claims
-            full_energy = _group_coboundary_energy(group)
+            _, _, lam_min, norm_fiber_energy = _build_sheaf_coboundary_and_laplacian(vertices)
+            full_energy = float(lam_min + norm_fiber_energy)
             if full_energy <= 1e-12:
                 continue
 
-            # Preserve distinct doc_ids and values in deterministic order
             doc_ids: list[str] = []
             seen_docs: set[str] = set()
             values: list[str] = []
@@ -518,7 +634,7 @@ class SheafConsistencyAuditor:
                     seen_docs.add(c.doc_id)
                     doc_ids.append(c.doc_id)
                 val_label = c.value if c.polarity >= 0 else f"NOT {c.value}"
-                val_key = val_label.lower()
+                val_key = _normalize_value(c.value) + ("+" if c.polarity >= 0 else "-")
                 if val_key not in seen_vals:
                     seen_vals.add(val_key)
                     values.append(val_label)
@@ -531,7 +647,6 @@ class SheafConsistencyAuditor:
                 best_auth = max(auth_claims, key=lambda c: (c.confidence, c.doc_id))
                 resolution_doc_id = best_auth.doc_id
 
-            # Use a clean display entity name from the highest-confidence claim
             best_surface = max(group, key=lambda c: (c.is_authoritative, c.confidence)).subject
             witnesses.append(
                 ContradictionWitness(
@@ -578,29 +693,33 @@ class SheafConsistencyAuditor:
         return resolved_map
 
 
-def _preview_tokens(doc: Document, max_words: int = 20) -> set[str]:
-    """Lightweight title + short preview token set (never parsing full document claims)."""
-    preview_words = doc.text.split()[:max_words]
-    raw = f"{doc.title} {' '.join(preview_words)}".lower()
-    tokens = re.findall(r"[a-z0-9_]{3,}", raw)
+def _title_tokens(title: str) -> set[str]:
+    """Extract informative tokens strictly from a document's title (never touching unread body text)."""
+    tokens = re.findall(r"[a-z0-9_]{3,}", title.lower())
     return {tok for tok in tokens if tok not in _STOP_WORDS}
 
 
 class ActiveCorpusExplorer:
-    """Budgeted active corpus explorer using PGIS cost-normalized curiosity ``C(d)``."""
+    """Budgeted active corpus explorer using PGIS cost-normalized curiosity ``C(d)`` with zero unread-text peeking."""
 
     def __init__(self, docs: list[Document], seed: int = 42) -> None:
         self._docs: list[Document] = list(docs)
+        self._doc_ids: list[str] = [d.doc_id for d in self._docs]
         self._seed = int(seed)
         self._index = HybridFisherRaoIndex(self._docs, seed=self._seed)
         self._auditor = SheafConsistencyAuditor()
 
-        # Precompute strictly lightweight metadata (title/preview tokens, embedding, text-only noise, length)
-        self._embeddings: list[np.ndarray] = [self._index.doc_embedding(d.doc_id) for d in self._docs]
-        self._variances: list[np.ndarray] = [self._index.doc_variance(d.doc_id) for d in self._docs]
-        self._noises: list[float] = [self._index.doc_noise(d.doc_id) for d in self._docs]
-        self._preview_sets: list[set[str]] = [_preview_tokens(d) for d in self._docs]
-        self._title_is_audit: list[bool] = [bool(_AUDIT_TITLE_RE.search(d.title)) for d in self._docs]
+        # Strictly unread-safe metadata ONLY: (title, tokens) header and L2-normalized SVD embedding
+        self._headers: list[tuple[str, int]] = [
+            self._index.get_doc_header(did) for did in self._doc_ids
+        ]
+        self._embeddings: list[np.ndarray] = [
+            self._index.get_embedding(did) for did in self._doc_ids
+        ]
+        self._title_sets: list[set[str]] = [_title_tokens(title) for title, _ in self._headers]
+        self._title_is_audit: list[bool] = [
+            bool(_AUDIT_TITLE_RE.search(title)) for title, _ in self._headers
+        ]
 
     def _score_candidate(
         self,
@@ -608,45 +727,66 @@ class ActiveCorpusExplorer:
         read_indices: list[int],
         entity_claim_counts: dict[str, int],
         bridge_terms: set[str],
+        bridge_doc_vecs: list[np.ndarray],
         lp_history: list[tuple[np.ndarray, float]],
+        repelled_vecs: list[np.ndarray],
         unresolved_witnesses: list[ContradictionWitness],
     ) -> tuple[float, dict[str, float]]:
-        doc = self._docs[idx]
+        doc_id = self._doc_ids[idx]
+        _, tokens = self._headers[idx]
         emb = self._embeddings[idx]
-        var = self._variances[idx]
-        noise = self._noises[idx]
-        cleanliness = max(0.05, 1.0 - noise)
-        preview = self._preview_sets[idx]
+        var = self._index.doc_variance(doc_id)
+        title_toks = self._title_sets[idx]
 
-        # I(d): Fisher-Rao / cosine novelty relative to already-read docs, discounted by text noise
+        # Online learned noise avoidance strictly from already-read repelled embeddings
+        if repelled_vecs:
+            max_repel_sim = max(0.0, *(float(np.dot(emb, rv)) for rv in repelled_vecs))
+            repel_factor = max(0.05, 1.0 - 0.90 * (max_repel_sim**1.5))
+        else:
+            repel_factor = 1.0
+
+        # Online variance-inflation discount (learned strictly from prior reads, uniform 0.25 initially)
+        mean_var = float(np.mean(var))
+        online_var_factor = 1.0 / (1.0 + 0.45 * max(0.0, mean_var - 0.25))
+        trust_factor = float(np.clip(repel_factor * online_var_factor, 0.05, 1.0))
+
+        # I(d) in [0, 1]: Fisher-Rao / cosine novelty relative to already-read docs, online-discounted
         if not read_indices:
             raw_novelty = 1.0
         else:
             min_fr_sq = min(
-                diagonal_gaussian_fisher_rao_sq(emb, var, self._embeddings[r], self._variances[r])
+                diagonal_gaussian_fisher_rao_sq(
+                    emb,
+                    var,
+                    self._embeddings[r],
+                    self._index.doc_variance(self._doc_ids[r]),
+                )
                 for r in read_indices
             )
             max_cos = max(float(np.dot(emb, self._embeddings[r])) for r in read_indices)
             fr_nov = 1.0 - math.exp(-min_fr_sq / 2.0)
             cos_nov = max(0.0, 1.0 - max(0.0, max_cos))
             raw_novelty = 0.55 * fr_nov + 0.45 * cos_nov
-        info_gain = raw_novelty * (cleanliness**2)
+        info_gain = float(np.clip(raw_novelty * trust_factor, 0.0, 1.0))
 
-        # G(d): Expected entity bridge coverage with under-explored or unresolved entities
+        # G(d) in [0, 1]: Title-word / embedding bridge overlap with unresolved entities seen in read docs
         if not bridge_terms:
-            cap_gain = 0.35 * cleanliness if preview else 0.0
+            raw_cap = 0.35 if title_toks else 0.0
         else:
-            overlap = preview & bridge_terms
-            if overlap:
-                # Prioritize bridging entities that have few claims so far
-                rarity_boost = sum(1.0 / (1.0 + entity_claim_counts.get(tok, 0)) for tok in overlap)
-                cap_gain = min(1.0, rarity_boost / 2.0) * cleanliness
-            else:
-                cap_gain = 0.0
+            overlap = title_toks & bridge_terms
+            rarity_boost = sum(1.0 / (1.0 + entity_claim_counts.get(tok, 0)) for tok in overlap)
+            title_bridge = min(1.0, rarity_boost / 2.0)
+            emb_bridge = (
+                max(0.0, *(float(np.dot(emb, bv)) for bv in bridge_doc_vecs))
+                if bridge_doc_vecs
+                else 0.0
+            )
+            raw_cap = min(1.0, 0.70 * title_bridge + 0.30 * emb_bridge)
+        cap_gain = float(np.clip(raw_cap * trust_factor, 0.0, 1.0))
 
-        # P(d): Smoothed learning progress (EMA of recent claim-discovery yield in embedding cluster)
+        # P(d) in [0, 1]: EMA of recent claim-discovery progress in d's embedding neighborhood
         if not lp_history:
-            progress = 0.5 * cleanliness
+            raw_prog = 0.5
         else:
             weighted_sum = 0.0
             weight_total = 0.0
@@ -659,9 +799,9 @@ class ActiveCorpusExplorer:
                 weighted_sum += w * yield_val
                 weight_total += w
             raw_prog = weighted_sum / weight_total if weight_total > 1e-12 else 0.5
-            progress = min(1.0, raw_prog) * cleanliness
+        progress = float(np.clip(raw_prog * trust_factor, 0.0, 1.0))
 
-        # F(d): Falsification / contradiction priority for unresolved H^1 witnesses
+        # F(d) in [0, 1]: Similarity of d's embedding/title to unresolved H^1 contradiction witnesses
         falsification = 0.0
         if unresolved_witnesses:
             best_f = 0.0
@@ -676,33 +816,35 @@ class ActiveCorpusExplorer:
                     for tok in re.findall(r"[a-z0-9_]{3,}", witness.predicate.lower())
                     if tok not in _STOP_WORDS
                 }
-                ent_hit = bool(preview & ent_tokens)
-                pred_hit = bool(preview & pred_tokens)
+                ent_hit = bool(title_toks & ent_tokens)
+                pred_hit = bool(title_toks & pred_tokens)
 
-                # Embedding similarity to witness documents
                 witness_sim = 0.0
                 for w_doc_id in witness.doc_ids:
                     if w_doc_id in self._index._id_to_idx:
                         w_idx = self._index._id_to_idx[w_doc_id]
-                        witness_sim = max(witness_sim, max(0.0, float(np.dot(emb, self._embeddings[w_idx]))))
+                        witness_sim = max(
+                            witness_sim,
+                            max(0.0, float(np.dot(emb, self._embeddings[w_idx]))),
+                        )
 
                 cand_f = 0.0
                 if ent_hit:
-                    cand_f += 0.70
+                    cand_f += 0.40
                 if pred_hit:
-                    cand_f += 0.25
-                cand_f += 0.45 * witness_sim
+                    cand_f += 0.15
+                cand_f += 0.25 * witness_sim
                 if self._title_is_audit[idx] and (ent_hit or witness_sim > 0.25):
-                    cand_f += 0.85
-                best_f = max(best_f, min(1.5, cand_f))
-            falsification = best_f * cleanliness
+                    cand_f += 0.20
+                best_f = max(best_f, min(1.0, cand_f))
+            falsification = float(np.clip(best_f * trust_factor, 0.0, 1.0))
 
         score = cost_normalized_curiosity(
             info_gain=info_gain,
             capability_gain=cap_gain,
             progress=progress,
             falsification=falsification,
-            cost=float(max(1, doc.tokens)) / 100.0,
+            cost=float(max(1, tokens)) / 100.0,
             alpha=1.0,
             beta=0.6,
             gamma=0.5,
@@ -710,19 +852,31 @@ class ActiveCorpusExplorer:
             epsilon=1.0,
         )
         return score, {
-            "I": float(info_gain),
-            "G": float(cap_gain),
-            "P": float(progress),
-            "F": float(falsification),
-            "noise": float(noise),
+            "I": info_gain,
+            "G": cap_gain,
+            "P": progress,
+            "F": falsification,
+            "repel_factor": float(repel_factor),
             "score": float(score),
         }
 
     def explore(self, token_budget: int = 2000, strategy: str = "c_q_active") -> dict[str, Any]:
         """Explore the corpus under a fixed token budget using the specified strategy."""
-        valid_strategies = {"c_q_active", "sequential", "random", "longest_first"}
+        valid_strategies = {
+            "c_q_active",
+            "sequential",
+            "random",
+            "longest_first",
+            "shortest_first",
+            "tfidf_novelty",
+        }
         if strategy not in valid_strategies:
-            raise ValueError(f"Unsupported strategy {strategy!r}; choose from {sorted(valid_strategies)}.")
+            raise ValueError(
+                f"Unsupported strategy {strategy!r}; choose from {sorted(valid_strategies)}."
+            )
+
+        # Ensure zero online state leakage across repeated calls to explore()
+        self._index.reset_online_state()
 
         rng = np.random.default_rng(self._seed)
         unread: set[int] = set(range(len(self._docs)))
@@ -733,13 +887,15 @@ class ActiveCorpusExplorer:
         unique_claim_keys: set[tuple[str, str, str, int]] = set()
         entity_claim_counts: dict[str, int] = defaultdict(int)
         bridge_terms: set[str] = set()
+        bridge_doc_vecs: list[np.ndarray] = []
         lp_history: list[tuple[np.ndarray, float]] = []
+        repelled_vecs: list[np.ndarray] = []
         witnesses: list[ContradictionWitness] = []
         trace: list[dict[str, Any]] = []
 
         while unread:
             remaining = token_budget - tokens_spent
-            affordable = sorted(i for i in unread if self._docs[i].tokens <= remaining)
+            affordable = sorted(i for i in unread if self._headers[i][1] <= remaining)
             if not affordable:
                 break
 
@@ -749,7 +905,27 @@ class ActiveCorpusExplorer:
             elif strategy == "random":
                 chosen_idx = int(affordable[int(rng.integers(0, len(affordable)))])
             elif strategy == "longest_first":
-                chosen_idx = max(affordable, key=lambda i: (self._docs[i].tokens, -i))
+                chosen_idx = max(affordable, key=lambda i: (self._headers[i][1], -i))
+            elif strategy == "shortest_first":
+                chosen_idx = min(affordable, key=lambda i: (self._headers[i][1], i))
+            elif strategy == "tfidf_novelty":
+                if not read_indices:
+                    chosen_idx = affordable[0]
+                    chosen_meta = {"tfidf_novelty": 1.0}
+                else:
+                    tfidf_mat = self._index._tfidf_matrix
+                    read_sub = tfidf_mat[read_indices]
+                    best_idx = affordable[0]
+                    best_nov = -1.0
+                    for cand in affordable:
+                        sims = np.asarray(tfidf_mat[cand].dot(read_sub.T).toarray()).ravel()
+                        max_sim = float(np.max(sims)) if sims.size else 0.0
+                        nov = max(0.0, 1.0 - max_sim)
+                        if nov > best_nov:
+                            best_nov = nov
+                            best_idx = cand
+                    chosen_idx = best_idx
+                    chosen_meta = {"tfidf_novelty": float(best_nov)}
             else:
                 unresolved = [w for w in witnesses if not w.resolved]
                 best_idx = affordable[0]
@@ -760,7 +936,9 @@ class ActiveCorpusExplorer:
                         read_indices,
                         entity_claim_counts,
                         bridge_terms,
+                        bridge_doc_vecs,
                         lp_history,
+                        repelled_vecs,
                         unresolved,
                     )
                     if score > best_score:
@@ -771,11 +949,12 @@ class ActiveCorpusExplorer:
 
             unread.remove(chosen_idx)
             read_indices.append(chosen_idx)
-            doc = self._docs[chosen_idx]
+            doc = self._index.get_doc(self._doc_ids[chosen_idx])
             tokens_spent += doc.tokens
 
-            # Read document and extract claims
+            # Read document now (only after selection!) and observe claims + text noise
             doc_claims = extract_claims(doc)
+            obs_noise = document_noise_score(doc.text)
             prev_unique = len(unique_claim_keys)
             for c in doc_claims:
                 collected_claims.append(c)
@@ -795,9 +974,23 @@ class ActiveCorpusExplorer:
             yield_rate = min(1.0, float(new_unique_claims) / max(1.0, float(doc.tokens) / 60.0))
             lp_history.append((self._embeddings[chosen_idx], yield_rate))
 
+            if len(doc_claims) == 0 or obs_noise > 0.55:
+                repelled_vecs.append(self._embeddings[chosen_idx])
+                self._index.record_access(
+                    doc.doc_id,
+                    query_vec=self._embeddings[chosen_idx],
+                    feedback_var_scale=2.5,
+                )
+            else:
+                bridge_doc_vecs.append(self._embeddings[chosen_idx])
+                self._index.record_access(
+                    doc.doc_id,
+                    query_vec=self._embeddings[chosen_idx],
+                    feedback_var_scale=1.0,
+                )
+
             witnesses = self._auditor.analyze(collected_claims)
             energy = self._auditor.coboundary_energy(collected_claims)
-
             trace.append(
                 {
                     "step": len(read_indices),
@@ -805,6 +998,7 @@ class ActiveCorpusExplorer:
                     "tokens": doc.tokens,
                     "tokens_spent": tokens_spent,
                     "new_claims": new_unique_claims,
+                    "observed_noise": float(obs_noise),
                     "total_unique_claims": len(unique_claim_keys),
                     "contradictions_found": len(witnesses),
                     "contradictions_resolved": sum(1 for w in witnesses if w.resolved),
@@ -813,7 +1007,11 @@ class ActiveCorpusExplorer:
                 }
             )
 
-        unique_entities = {_normalize_subject(c.subject) for c in collected_claims if _normalize_subject(c.subject)}
+        unique_entities = {
+            _normalize_subject(c.subject)
+            for c in collected_claims
+            if _normalize_subject(c.subject)
+        }
         final_energy = self._auditor.coboundary_energy(collected_claims)
 
         # Post-hoc evaluation metric only (never used during selection!)
@@ -828,13 +1026,14 @@ class ActiveCorpusExplorer:
         return {
             "strategy": strategy,
             "docs_read": len(read_indices),
-            "doc_ids_read": [self._docs[i].doc_id for i in read_indices],
+            "doc_ids_read": [self._doc_ids[i] for i in read_indices],
             "tokens_spent": tokens_spent,
             "unique_claims": len(unique_claim_keys),
             "unique_entities": len(unique_entities),
             "contradictions_found": len(witnesses),
             "contradictions_resolved": sum(1 for w in witnesses if w.resolved),
             "coboundary_energy": float(final_energy),
+            "contradiction_witnesses": [asdict(w) for w in witnesses],
             "noise_docs_read_ratio": noise_ratio,
             "trace": trace,
         }
@@ -876,7 +1075,25 @@ def _chunk_text_words(text: str, chunk_words: int) -> list[str]:
     return chunks
 
 
-def _doc_from_record(rec: dict[str, Any], fallback_id: str, chunk_words: int) -> list[Document]:
+def _unique_doc_id(candidate: str, seen_ids: set[str]) -> str:
+    """Guarantee collision-free doc_id across all loaded files and chunks."""
+    if candidate not in seen_ids:
+        seen_ids.add(candidate)
+        return candidate
+    suffix = 2
+    while f"{candidate}#{suffix}" in seen_ids:
+        suffix += 1
+    unique = f"{candidate}#{suffix}"
+    seen_ids.add(unique)
+    return unique
+
+
+def _doc_from_record(
+    rec: dict[str, Any],
+    fallback_id: str,
+    chunk_words: int,
+    seen_ids: set[str],
+) -> list[Document]:
     title = str(rec.get("title") or fallback_id)
     text = str(rec.get("text") or rec.get("content") or rec.get("body") or "")
     base_id = str(rec.get("doc_id") or rec.get("id") or fallback_id)
@@ -890,7 +1107,8 @@ def _doc_from_record(rec: dict[str, Any], fallback_id: str, chunk_words: int) ->
         return []
     out: list[Document] = []
     for idx, chunk in enumerate(chunks):
-        cid = base_id if len(chunks) == 1 else f"{base_id}#c{idx}"
+        raw_cid = base_id if len(chunks) == 1 else f"{base_id}#c{idx}"
+        cid = _unique_doc_id(raw_cid, seen_ids)
         tokens = int(rec["tokens"]) if (len(chunks) == 1 and "tokens" in rec) else max(1, len(chunk.split()))
         out.append(
             Document(
@@ -911,7 +1129,9 @@ def load_documents_from_paths(
 ) -> list[Document]:
     """Load and chunk documents from ``.md``, ``.txt``, ``.json``, ``.jsonl``, ``.py``, and ``.pdf`` paths."""
     supported = {".md", ".txt", ".json", ".jsonl", ".py", ".pdf"}
-    file_paths: list[pathlib.Path] = []
+    file_entries: list[tuple[pathlib.Path, str]] = []
+    multiple_roots = len(paths) > 1
+
     for raw_path in paths:
         p = pathlib.Path(raw_path)
         if not p.exists():
@@ -919,25 +1139,30 @@ def load_documents_from_paths(
         if p.is_dir():
             for child in sorted(p.rglob("*")):
                 if child.is_file() and child.suffix.lower() in supported:
-                    file_paths.append(child)
+                    rel = child.relative_to(p).as_posix()
+                    rel_id = f"{p.name}/{rel}" if multiple_roots else rel
+                    file_entries.append((child, rel_id))
         elif p.is_file():
-            file_paths.append(p)
+            rel_id = f"{p.parent.name}/{p.name}" if multiple_roots and p.parent.name else p.name
+            file_entries.append((p, rel_id))
 
     docs: list[Document] = []
+    seen_ids: set[str] = set()
     max_words = max(20, int(chunk_words))
 
-    for fp in file_paths:
+    for fp, rel_id in file_entries:
         suffix = fp.suffix.lower()
         stem = fp.stem
+        rel_stem = str(pathlib.PurePosixPath(rel_id).with_suffix(""))
 
         if suffix == ".json":
             payload = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
             if isinstance(payload, list):
                 for idx, item in enumerate(payload):
                     if isinstance(item, dict):
-                        docs.extend(_doc_from_record(item, f"{stem}_{idx}", max_words))
+                        docs.extend(_doc_from_record(item, f"{rel_stem}_{idx}", max_words, seen_ids))
             elif isinstance(payload, dict):
-                docs.extend(_doc_from_record(payload, stem, max_words))
+                docs.extend(_doc_from_record(payload, rel_stem, max_words, seen_ids))
             continue
 
         if suffix == ".jsonl":
@@ -947,13 +1172,18 @@ def load_documents_from_paths(
                     continue
                 item = json.loads(line_s)
                 if isinstance(item, dict):
-                    docs.extend(_doc_from_record(item, f"{stem}_{idx}", max_words))
+                    docs.extend(_doc_from_record(item, f"{rel_stem}_{idx}", max_words, seen_ids))
             continue
 
         if suffix == ".pdf":
             try:
                 from pypdf import PdfReader  # type: ignore[import-not-found]
             except ImportError:
+                warnings.warn(
+                    f"Skipping PDF {fp}: install epistemic-curiosity-nlp[pdf] to enable PDF extraction.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
                 continue
             reader = PdfReader(str(fp))
             page_texts = [page.extract_text() or "" for page in reader.pages]
@@ -971,7 +1201,8 @@ def load_documents_from_paths(
 
         chunks = _chunk_text_words(raw_text, max_words)
         for idx, chunk in enumerate(chunks):
-            doc_id = f"{fp.name}#c{idx}" if len(chunks) > 1 else fp.name
+            raw_doc_id = f"{rel_id}#c{idx}" if len(chunks) > 1 else rel_id
+            doc_id = _unique_doc_id(raw_doc_id, seen_ids)
             docs.append(
                 Document(
                     doc_id=doc_id,

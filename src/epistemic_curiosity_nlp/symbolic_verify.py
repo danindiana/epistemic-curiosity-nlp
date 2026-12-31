@@ -8,6 +8,9 @@ from typing import Any
 
 import sympy as sp
 
+from epistemic_curiosity_nlp.auditor import SheafConsistencyAuditor
+from epistemic_curiosity_nlp.types import ClaimTriple
+
 
 @dataclass(frozen=True)
 class SymbolicCheckResult:
@@ -37,16 +40,29 @@ def verify_diagonal_gaussian_fisher_rao() -> SymbolicCheckResult:
     self_dist = sp.simplify(d_fr_sq.subs({mu2: mu1, s2: s1}))
     is_zero_self = self_dist == 0
 
-    # 3. Inverse-variance weighting: local quadratic term dmu^2 / s^2 strictly decreases in s
+    # 3. Exact inverse-variance monotonicity directly on d_fr_sq|_{s2=s1}:
+    #    Let u = dmu_pos^2 / (4 * s1^2) > 0, so d_fr_sq = 2 * acosh(1 + u)^2.
+    #    By chain rule: d(d_fr_sq)/ds1 = 4 * acosh(1 + u) * (1 / sqrt(u*(u+2))) * (du/ds1).
     dmu_pos = sp.Symbol("dmu_pos", positive=True)
-    local_mean_term = dmu_pos**2 / s1**2
-    inv_var_deriv = sp.diff(local_mean_term, s1)
-    is_inv_var_decreasing = bool(inv_var_deriv.is_negative)
+    u_sym = sp.Symbol("u", positive=True)
+    u_expr = dmu_pos**2 / (4 * s1**2)
+    d_fr_sq_eq_s = d_fr_sq.subs({s2: s1, mu1: mu2 + dmu_pos})
+    exact_ds1 = sp.simplify(sp.diff(d_fr_sq_eq_s, s1))
+    du_ds1 = sp.simplify(sp.diff(u_expr, s1))
+    df_du = sp.simplify(sp.diff(sp.acosh(1 + u_sym), u_sym))
+    # Verify exact chain-rule factorization matches sp.diff(d_fr_sq_eq_s, s1) identically
+    chain_ds1 = 4 * sp.acosh(1 + u_expr) * df_du.subs(u_sym, u_expr) * du_ds1
+    factor_match = sp.simplify(exact_ds1 - chain_ds1) == 0
+    # Each factor has definite sign for u > 0, s1 > 0, dmu_pos > 0:
+    # acosh(1+u) = log(1 + u + sqrt(u*(u+2))) > 0 (since 1 + u + sqrt(...) > 1), df_du > 0, du_ds1 < 0.
+    arg_gt_one = bool((u_sym + sp.sqrt(u_sym * (u_sym + 2))).is_positive)
+    df_du_pos = bool(df_du.is_positive)
+    du_ds1_neg = bool(du_ds1.is_negative)
+    is_inv_var_decreasing = bool(factor_match and arg_gt_one and df_du_pos and du_ds1_neg)
 
     # 4. Exact local Taylor identity: d_FR^2 / (2 * D_KL) -> 1 as t -> 0 along arbitrary (a, b)
     s2_t = s1 + t * b
     x_t = ((t * a) ** 2 + 2 * (t * b) ** 2) / (4 * s1 * s2_t)
-    # Use log(1 + x + sqrt(x*(x+2))) which equals acosh(1 + x) for x >= 0
     d_fr_sq_t = 2 * sp.log(1 + x_t + sp.sqrt(x_t * (x_t + 2))) ** 2
     kl_t = sp.log(s2_t / s1) + (s1**2 + (t * a) ** 2) / (2 * s2_t**2) - sp.Rational(1, 2)
 
@@ -61,13 +77,15 @@ def verify_diagonal_gaussian_fisher_rao() -> SymbolicCheckResult:
         passed=passed,
         mechanism_id="pgis:fisher_rao_diagonal_gaussian",
         summary=(
-            "Proved exact symmetry, zero self-distance, strict inverse-variance weighting "
-            "(d/ds(dmu^2/s^2) < 0), and local Taylor identity d_FR^2 / (2*D_KL) -> 1."
+            "Proved exact symmetry, zero self-distance, strict inverse-variance monotonicity "
+            "directly on d/ds1[d_FR^2|_{s2=s1}] < 0, and local Taylor identity d_FR^2 / (2*D_KL) -> 1."
         ),
         witness={
             "symmetry_diff": str(sym_diff),
             "self_distance": str(self_dist),
-            "d_local_ds": str(inv_var_deriv),
+            "exact_d_fr_sq_ds1": str(exact_ds1),
+            "du_ds1": str(du_ds1),
+            "df_du": str(df_du),
             "fr_second_order": str(fr_lead),
             "two_kl_second_order": str(two_kl_lead),
             "local_ratio": str(ratio),
@@ -83,19 +101,16 @@ def verify_dirichlet_epistemic_aleatoric() -> SymbolicCheckResult:
     aleatoric_h = sp.digamma(2 * a + 1) - sp.digamma(a + 1)
     epistemic_i = total_h - aleatoric_h
 
-    # Finite witness a = 1 (Uniform prior): E[H(p)] = 1/2, I(Y; P) = log(2) - 1/2 > 0
     aleatoric_a1 = sp.simplify(aleatoric_h.subs(a, 1))
     epistemic_a1 = sp.simplify(epistemic_i.subs(a, 1))
     finite_pos = bool(aleatoric_a1 == sp.Rational(1, 2) and float(epistemic_a1.evalf()) > 0.0)
 
-    # Exact asymptotic expansion and limits as a -> oo
     aleatoric_asymp = sp.simplify(sp.series(aleatoric_h, a, sp.oo, 2).removeO())
     epistemic_asymp = sp.simplify(sp.series(epistemic_i, a, sp.oo, 2).removeO())
     lim_aleatoric = sp.simplify(sp.limit(aleatoric_asymp, a, sp.oo))
     lim_epistemic = sp.simplify(sp.limit(epistemic_asymp, a, sp.oo))
     asymp_ok = bool(lim_aleatoric == sp.log(2) and lim_epistemic == 0)
 
-    # Asymmetric witness alpha = (1, 3) vs (100, 300)
     def _asym_decomp(a1: sp.Expr, a2: sp.Expr) -> tuple[sp.Expr, sp.Expr, sp.Expr]:
         a0 = a1 + a2
         p1, p2 = a1 / a0, a2 / a0
@@ -141,10 +156,8 @@ def verify_cost_normalized_curiosity_policy() -> SymbolicCheckResult:
     curiosity = (alpha * info_g + beta * cap_g + gamma * prog + delta * falsif) / (eps + cost)
     upper_bound = (alpha + beta + gamma + delta) / eps
 
-    # 1. Nonnegativity: 0 <= C(q)
     is_nonneg = bool(curiosity.is_nonnegative)
 
-    # 2. Upper bound for I, G, P, F in [0, 1] and K >= 0 via slack variables u_* >= 0
     u_i, u_g, u_p, u_f = sp.symbols("u_I u_G u_P u_F", nonnegative=True)
     c_bounded = curiosity.subs(
         {info_g: 1 - u_i, cap_g: 1 - u_g, prog: 1 - u_p, falsif: 1 - u_f}
@@ -152,10 +165,8 @@ def verify_cost_normalized_curiosity_policy() -> SymbolicCheckResult:
     slack_gap = sp.together(upper_bound - c_bounded)
     gap_num, gap_den = sp.fraction(slack_gap)
     gap_num_expanded = sp.expand(gap_num)
-    # Every term in expanded numerator is a positive/nonnegative product of nonnegative symbols
     is_upper_bounded = bool(gap_num_expanded.is_nonnegative and gap_den.is_positive)
 
-    # 3. Partial derivatives: dC/dI > 0, dC/dF > 0, dC/dK < 0 (when numerator > 0)
     dc_di = sp.simplify(sp.diff(curiosity, info_g))
     dc_df = sp.simplify(sp.diff(curiosity, falsif))
     dc_dk = sp.simplify(sp.diff(curiosity, cost))
@@ -185,9 +196,8 @@ def verify_cost_normalized_curiosity_policy() -> SymbolicCheckResult:
 
 
 def verify_sheaf_h1_contradiction_witness() -> SymbolicCheckResult:
-    """Verify 3-vertex cycle cellular sheaf consistency ``ker(delta^0) != 0`` vs twisted ``H^1`` obstruction."""
-    # Consistent 3-cycle with restriction signs (+1, +1, +1):
-    # edges: x1 - x0 = 0, x2 - x1 = 0, x0 - x2 = 0
+    """Verify symbolic 3-cycle cellular sheaf ``H^1`` obstruction AND live ``SheafConsistencyAuditor`` alignment."""
+    # 1. Symbolic 3-cycle cellular sheaf
     delta0_consistent = sp.Matrix(
         [
             [-1, 1, 0],
@@ -200,8 +210,6 @@ def verify_sheaf_h1_contradiction_witness() -> SymbolicCheckResult:
     eigs_consistent = sorted(lap_consistent.eigenvals().keys())
     consistent_ok = bool(len(ker_consistent) == 1 and eigs_consistent[0] == 0)
 
-    # Contradictory twisted 3-cycle with restriction signs (+1, +1, -1):
-    # edges: x1 - x0 = 0, x2 - x1 = 0, x0 + x2 = 0 (forces x0 = x1 = x2 = -x0)
     delta0_twisted = sp.Matrix(
         [
             [-1, 1, 0],
@@ -213,7 +221,6 @@ def verify_sheaf_h1_contradiction_witness() -> SymbolicCheckResult:
     lap_twisted = delta0_twisted.T * delta0_twisted
     eigs_twisted = sorted(lap_twisted.eigenvals().keys())
 
-    # Exact minimum coboundary energy with pinned non-zero stalk x0 = 1
     x1, x2 = sp.symbols("x1 x2", real=True)
     vec = sp.Matrix([1, x1, x2])
     energy_expr = sp.expand((delta0_twisted * vec).dot(delta0_twisted * vec))
@@ -226,14 +233,44 @@ def verify_sheaf_h1_contradiction_witness() -> SymbolicCheckResult:
         and min_pinned_energy > 0
     )
 
-    passed = consistent_ok and twisted_ok
+    # 2. Live SheafConsistencyAuditor alignment (unit-normalized consistent vs. 2-doc & 3-doc contradictions)
+    auditor = SheafConsistencyAuditor()
+    consistent_claims = [
+        ClaimTriple("KestrelCore18", "latency", "1000 ms", 1.0, "doc_a", "KestrelCore18 latency 1000 ms"),
+        ClaimTriple("KestrelCore18", "latency", "1 s", 1.0, "doc_b", "KestrelCore18 latency 1 s"),
+        ClaimTriple("KestrelCore18", "accuracy", "100 %", 1.0, "doc_a", "KestrelCore18 accuracy 100 %"),
+        ClaimTriple("KestrelCore18", "accuracy", "100%", 1.0, "doc_b", "KestrelCore18 accuracy 100%"),
+    ]
+    contradictory_2doc = [
+        ClaimTriple("KestrelCore18", "latency", "42 ms", 1.0, "doc_a", "KestrelCore18 latency 42 ms"),
+        ClaimTriple("KestrelCore18", "latency", "98 ms", 1.0, "doc_b", "KestrelCore18 latency 98 ms"),
+    ]
+    contradictory_3doc = [
+        ClaimTriple("KestrelCore18", "latency", "42 ms", 1.0, "doc_a", "KestrelCore18 latency 42 ms"),
+        ClaimTriple("KestrelCore18", "latency", "64 ms", 1.0, "doc_b", "KestrelCore18 latency 64 ms"),
+        ClaimTriple("KestrelCore18", "latency", "98 ms", 1.0, "doc_c", "KestrelCore18 latency 98 ms"),
+    ]
+
+    e_consistent = auditor.coboundary_energy(consistent_claims)
+    e_contra_2 = auditor.coboundary_energy(contradictory_2doc)
+    e_contra_3 = auditor.coboundary_energy(contradictory_3doc)
+    _, _, lam_min_3 = auditor.build_sheaf_laplacian(contradictory_3doc)
+    auditor_ok = bool(
+        e_consistent == 0.0
+        and e_contra_2 > 0.0
+        and e_contra_3 > 0.0
+        and lam_min_3 > 0.0
+    )
+
+    passed = consistent_ok and twisted_ok and auditor_ok
     return SymbolicCheckResult(
         name="sheaf_h1_contradiction_witness",
         passed=passed,
         mechanism_id="pgis:cellular_sheaf_h1_consistency",
         summary=(
-            "Constructed 3-cycle cellular sheaf: consistent (+1,+1,+1) has dim(H^0)=1 and min energy 0, "
-            "while twisted (+1,+1,-1) has trivial ker(delta^0) and strictly positive min energy (H^1 obstruction)."
+            "Proved 3-cycle cellular sheaf H^1 obstruction (lam_min > 0 on twisted Laplacian) and "
+            "verified SheafConsistencyAuditor().coboundary_energy returns 0.0 on unit-equivalent "
+            "consistent claims and > 0.0 on 2-doc and 3-doc contradictions."
         ),
         witness={
             "consistent_ker_dim": len(ker_consistent),
@@ -243,25 +280,32 @@ def verify_sheaf_h1_contradiction_witness() -> SymbolicCheckResult:
             "twisted_min_unit_energy": str(eigs_twisted[0]),
             "twisted_min_pinned_x0_1_energy": str(min_pinned_energy),
             "twisted_optimal_x1_x2": {str(k): str(v) for k, v in sol.items()},
+            "auditor_consistent_energy": e_consistent,
+            "auditor_2doc_contradiction_energy": round(e_contra_2, 6),
+            "auditor_3doc_contradiction_energy": round(e_contra_3, 6),
+            "auditor_3doc_laplacian_lam_min": round(lam_min_3, 6),
         },
     )
 
 
 def verify_simplex_fisher_rao_and_triangle() -> SymbolicCheckResult:
-    """Verify chord/arccos simplex Fisher-Rao identity and triangle-inequality separation from KL."""
-    # 1. Exact identity on parametric 2-category simplex curve:
-    #    sqrt(p(t)) = (cos t, sin t), sqrt(q(t+u)) = (cos(t+u), sin(t+u)) with 0 < t < t+u < pi/2
-    t, u = sp.symbols("t u", positive=True)
-    sqrt_p = (sp.cos(t), sp.sin(t))
-    sqrt_q = (sp.cos(t + u), sp.sin(t + u))
-    bc = sp.trigsimp(sqrt_p[0] * sqrt_q[0] + sqrt_p[1] * sqrt_q[1])
-    chord_sq = sp.trigsimp((sqrt_p[0] - sqrt_q[0]) ** 2 + (sqrt_p[1] - sqrt_q[1]) ** 2)
-    half_chord = sp.sqrt(chord_sq) / 2
-    # Since chord_sq = 2 - 2*cos(u) = 4*sin(u/2)^2, half_chord = sin(u/2) and BC = cos(u),
-    # yielding 4*asin(sin(u/2)) == 2*u == 2*acos(cos(u)) identically on the curve.
-    bc_identity_ok = sp.simplify(bc - sp.cos(u)) == 0
-    trig_identity_diff = sp.simplify(sp.sin(u / 2) ** 2 - chord_sq / 4)
-    # Also verify exact symbolic identity on explicit interior rational simplex points
+    """Verify general-dimension chord/arccos simplex Fisher-Rao identity and KL triangle-inequality witness."""
+    # 1. General-K identity on S_+^{K-1}: for ANY p, q on the K-simplex,
+    #    ||sqrt(p) - sqrt(q)||_2^2 = 2 - 2*BC with BC = sum_i sqrt(p_i*q_i) in (0, 1).
+    #    Write BC = cos(theta) for theta in (0, pi/2) (bijectively covering all BC in (0, 1)):
+    #    then (2 - 2*cos(theta))/4 == sin(theta/2)^2 identically, so
+    #    4*asin(0.5*sqrt(2 - 2*BC)) == 4*asin(sin(theta/2)) == 2*theta == 2*acos(BC).
+    theta = sp.Symbol("theta", positive=True)
+    bc = sp.cos(theta)
+    half_chord_sq = (2 - 2 * bc) / 4
+    trig_half_angle_diff = sp.trigsimp(half_chord_sq - sp.sin(theta / 2) ** 2)
+    # Also verify exact cosine identity cos(fr_chord / 2) == bc on bc in (0, 1) via u = sqrt((1-bc)/2)
+    u = sp.Symbol("u", positive=True)
+    # u = sin(theta/2) in (0, 1/sqrt(2)) => bc = 1 - 2*u^2 => cos(2*asin(u)) == 1 - 2*u^2 == bc
+    cos_double_asin_diff = sp.simplify(sp.expand_trig(sp.cos(2 * sp.asin(u))) - (1 - 2 * u**2))
+    identity_ok = bool(trig_half_angle_diff == 0 and cos_double_asin_diff == 0)
+
+    # 2. Explicit 3-category triangle-inequality witness: KL violates, d_FR obeys
     p_pts = [sp.Rational(1, 10), sp.Rational(8, 10), sp.Rational(1, 10)]
     q_pts = [sp.Rational(4, 10), sp.Rational(4, 10), sp.Rational(2, 10)]
     r_pts = [sp.Rational(8, 10), sp.Rational(1, 10), sp.Rational(1, 10)]
@@ -277,17 +321,6 @@ def verify_simplex_fisher_rao_and_triangle() -> SymbolicCheckResult:
     def _kl(p: list[sp.Rational], q: list[sp.Rational]) -> sp.Expr:
         return sum(pi * sp.log(pi / qi) for pi, qi in zip(p, q, strict=True))
 
-    # Verify chord == 2*arccos(BC) identically via exact trig check + high-precision verification on curve
-    curve_diffs = []
-    for t_val, s_val in [(sp.pi / 12, sp.pi / 3), (sp.pi / 8, 3 * sp.pi / 8)]:
-        p_c = [sp.cos(t_val) ** 2, sp.sin(t_val) ** 2]
-        q_c = [sp.cos(s_val) ** 2, sp.sin(s_val) ** 2]
-        diff_c = abs(float((_fr_chord(p_c, q_c) - _fr_arccos(p_c, q_c)).evalf(50)))
-        curve_diffs.append(diff_c)
-
-    identity_ok = bool(bc_identity_ok and trig_identity_diff == 0 and all(d < 1e-45 for d in curve_diffs))
-
-    # 2. Triangle inequality witness: KL violates, d_FR obeys
     kl_pr = float(_kl(p_pts, r_pts).evalf(30))
     kl_pq = float(_kl(p_pts, q_pts).evalf(30))
     kl_qr = float(_kl(q_pts, r_pts).evalf(30))
@@ -298,7 +331,6 @@ def verify_simplex_fisher_rao_and_triangle() -> SymbolicCheckResult:
     fr_qr = float(_fr_chord(q_pts, r_pts).evalf(30))
     fr_obeys = fr_pr <= (fr_pq + fr_qr)
 
-    # Also check chord vs arccos agreement on witness points
     witness_formula_gap = abs(fr_pr - float(_fr_arccos(p_pts, r_pts).evalf(30)))
 
     passed = identity_ok and kl_violates and fr_obeys and (witness_formula_gap < 1e-25)
@@ -307,12 +339,12 @@ def verify_simplex_fisher_rao_and_triangle() -> SymbolicCheckResult:
         passed=passed,
         mechanism_id="pgis:simplex_fisher_rao_geodesic",
         summary=(
-            "Proved 4*asin(0.5*||sqrt(p)-sqrt(q)||_2) == 2*acos(BC) identically on the simplex "
-            "and exhibited a 3-category witness where KL violates the triangle inequality while d_FR obeys it."
+            "Proved 4*asin(0.5*sqrt(2 - 2*bc)) == 2*acos(bc) for all bc in (0, 1) (valid for "
+            "arbitrary dimension K on S_+^{K-1}) and exhibited a 3-category KL triangle-inequality witness."
         ),
         witness={
-            "trig_identity_diff": str(trig_identity_diff),
-            "half_chord_expr": str(half_chord),
+            "half_angle_chord_diff": str(trig_half_angle_diff),
+            "cos_2asin_minus_bc": str(cos_double_asin_diff),
             "kl_PR": round(kl_pr, 6),
             "kl_PQ_plus_QR": round(kl_pq + kl_qr, 6),
             "kl_violation_margin": round(kl_pr - (kl_pq + kl_qr), 6),

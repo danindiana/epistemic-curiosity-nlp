@@ -2,7 +2,10 @@
 
 Generates deterministic, per-seed procedural corpora and queries with:
   - Opaque shuffled document IDs (doc_000, doc_001, ...) to prevent ID leakage.
-  - Zero hints in titles/text about document roles (evidence vs. decoy vs. boilerplate).
+  - Length-matched document classes (~40-55 tokens across evidence, decoys,
+    contradictions, resolutions, background, and noisy-TV chatter) so token
+    length cannot trivially separate signal from noise.
+  - Zero hints in titles/text about document roles and zero canned noise strings.
   - Crisp, realistic technical prose parseable by plain-text claim extractors.
 """
 
@@ -129,13 +132,98 @@ _METRIC_SPECS: tuple[tuple[str, str, int, int, int], ...] = (
     ("bandwidth", "GB/s", 80, 960, 16),
 )
 
-_NOISY_BOILERPLATE_PHRASES: tuple[str, ...] = (
-    "All rights reserved under standard archival telemetry retention schedule section 4.2.",
-    "Notice: automated compliance disclaimer and diagnostic ring-buffer status dump.",
-    "This periodic operational log carries no calibrated hardware specification figures.",
-    "Standardized legal notice: redistributions must retain audit checksum headers verbatim.",
-    "Telemetry heartbeat verification completed across routine maintenance partitions.",
-    "Administrative appendix repeating boilerplate governance clauses for archive indexing.",
+# Natural technical context sentences (~20-24 tokens each) with zero extractable
+# entity-predicate claims, used to length-match evidence/contradiction/background docs
+# to ~40-50 tokens so token count cannot leak document class.
+_TECHNICAL_CONTEXT_PADS: tuple[str, ...] = (
+    (
+        "Qualification dossiers document routine firmware synchronization, thermal margin "
+        "verification, and rail stability across distributed deployment racks prior to "
+        "scheduled production handoff."
+    ),
+    (
+        "Site reliability teams track operational uptime, interconnect cabling layouts, "
+        "and preventive maintenance intervals across regional computing facilities "
+        "throughout quarterly lifecycle reviews."
+    ),
+    (
+        "Field engineering summaries outline chassis airflow calibration, rack-level "
+        "diagnostics, and automated failover readiness checks performed during standard "
+        "cluster acceptance workflows."
+    ),
+    (
+        "Verification engineers archive environmental sensor logs, acoustic profiling "
+        "notes, and cooling loop diagnostics collected under steady ambient datacenter "
+        "operating conditions."
+    ),
+    (
+        "Hardware integration checklists cover enclosure grounding, optical transceiver "
+        "seating, and routine inventory labeling across multi-tenant production zones "
+        "before release signoff."
+    ),
+)
+
+# Realistic repetitive operational/meeting/status chatter (zero canned mirror words
+# like "all rights reserved", "telemetry ping", "boilerplate", or "crc_").
+_NOISY_CHATTER_TEMPLATES: tuple[str, ...] = (
+    (
+        "Pending agenda rollover pending agenda rollover routine sync queue routine sync "
+        "queue general standup notes general standup notes without technical figures."
+    ),
+    (
+        "Weekly triage backlog weekly triage backlog general ticket queue general ticket "
+        "queue routine calendar chatter routine calendar chatter pending later review."
+    ),
+    (
+        "Routine handoff chatter routine handoff chatter shift rotation notes shift "
+        "rotation notes general coordination queue general coordination queue unchanged."
+    ),
+    (
+        "General staffing notes general staffing notes weekly check-in queue weekly "
+        "check-in queue routine meeting rollover routine meeting rollover without numbers."
+    ),
+)
+
+# Naturally varied authoritative resolution templates (rotated across seeds/queries).
+# Every variant mentions {bridge} and {pred} cleanly and is parsable by extract_claims
+# with is_authoritative=True without relying on a single magic erratum phrase.
+_RESOLUTION_TEMPLATES: tuple[tuple[str, str], ...] = (
+    (
+        "Final Verification Audit: {bridge}",
+        (
+            "{bridge} recorded {pred} of {gold_val}. This final verified calibration audit "
+            "supersedes prior conflicting reports after independent instrument recalibration, "
+            "rack-level signal inspection, and cross-laboratory validation established "
+            "repeatable {pred} behavior under nominal datacenter thermal conditions."
+        ),
+    ),
+    (
+        "Peer-Reviewed Follow-Up Measurement: {bridge}",
+        (
+            "{bridge} measured {pred} of {gold_val}. This peer-reviewed follow-up measurement "
+            "provides a verified correction that supersedes earlier benchmark runs after "
+            "replacing degraded probe leads, auditing harness configuration, and repeating "
+            "standardized {pred} profiling across production racks."
+        ),
+    ),
+    (
+        "Updated Calibration Record: {bridge}",
+        (
+            "{bridge} verified {pred} of {gold_val}. This updated calibration record "
+            "establishes the confirmed value and supersedes previous estimates following "
+            "comprehensive metrology drift compensation, controlled chamber testing, and "
+            "multi-node {pred} verification across regional deployment clusters."
+        ),
+    ),
+    (
+        "Corrected Benchmark Report: {bridge}",
+        (
+            "{bridge} confirmed {pred} of {gold_val}. This corrected benchmark report "
+            "documents an officially confirmed re-evaluation after isolating timing skew "
+            "in legacy profiling scripts, auditing test fixture cabling, and validating "
+            "consistent {pred} measurements across independent evaluation testbeds."
+        ),
+    ),
 )
 
 _DECOY_COMMENTARY_TEMPLATES: tuple[str, ...] = (
@@ -148,17 +236,20 @@ _DECOY_COMMENTARY_TEMPLATES: tuple[str, ...] = (
     (
         "Executive briefing covering {root} {pred} targets and quarterly {pred} priorities "
         "for {root}. Analysts tracking {root} {pred} projections note that draft proposals "
-        "mentioned {red_herring} in early marketing concepts without confirmed subsystem adoption."
+        "mentioned {red_herring} in early marketing concepts without confirmed subsystem adoption "
+        "or published empirical validation figures."
     ),
     (
         "Workshop transcript examining {root} {pred} evaluation criteria and {pred} methodology "
         "for {root}. Panelists debated test harness normalization for {root} {pred} studies "
-        "while deferring final component verification and numeric reporting to later annexes."
+        "while deferring final component verification and numeric reporting to later annexes "
+        "and future committee meetings."
     ),
     (
         "Public FAQ regarding {root} {pred} comparisons and future {pred} expectations for "
         "{root}. Prospective teams asking about {root} {pred} scalability are advised that "
-        "preliminary commentary around {red_herring} remains unconfirmed and non-binding."
+        "preliminary commentary around {red_herring} remains unconfirmed, non-binding, and "
+        "separate from verified hardware specifications."
     ),
 )
 
@@ -189,6 +280,10 @@ class _DraftQuery:
 
 def _token_count(text: str) -> int:
     return max(1, len(text.split()))
+
+
+def _pick_context_pad(rng: np.random.Generator) -> str:
+    return str(_TECHNICAL_CONTEXT_PADS[int(rng.integers(0, len(_TECHNICAL_CONTEXT_PADS)))])
 
 
 def _format_metric(pred: str, unit: str, val: int) -> tuple[str, tuple[str, ...]]:
@@ -245,44 +340,59 @@ def _make_noisy_tv_doc(
     mentioned_entity: str | None = None,
     mentioned_pred: str | None = None,
 ) -> _DraftDoc:
-    alphabet = list("abcdefghijklmnopqrstuvwxyz0123456789")
-    synthetic_tokens = [
-        "".join(alphabet[int(c)] for c in rng.integers(0, len(alphabet), size=8))
-        for _ in range(44)
-    ]
-    phrases = [
-        str(_NOISY_BOILERPLATE_PHRASES[int(i)])
-        for i in rng.choice(len(_NOISY_BOILERPLATE_PHRASES), size=3, replace=True)
-    ]
+    """Create a realistic ~48-56 token noisy-TV operational chatter + synthetic ID doc.
+
+    Carries zero domain claims and zero canned mirror strings; relies solely on
+    repetitive operational/meeting chatter, generic filler, and high-entropy
+    synthetic identifier streams.
+    """
+    hex_chars = list("0123456789abcdef")
+    alnum_chars = list("abcdefghijklmnopqrstuvwxyz0123456789")
+    synthetic_ids: list[str] = []
+    for k in range(18):
+        if k % 2 == 0:
+            tok = "".join(hex_chars[int(c)] for c in rng.integers(0, len(hex_chars), size=8))
+        else:
+            letters = "".join(
+                alnum_chars[int(c)] for c in rng.integers(0, 26, size=3)
+            )
+            digits = "".join(
+                alnum_chars[int(c)] for c in rng.integers(26, 36, size=4)
+            )
+            tail = alnum_chars[int(rng.integers(0, 26))]
+            tok = f"{letters}{digits}{tail}"
+        synthetic_ids.append(tok)
+
+    chatter = str(_NOISY_CHATTER_TEMPLATES[idx % len(_NOISY_CHATTER_TEMPLATES)])
     chosen_domain = [
         str(domain_words[int(i)])
-        for i in rng.choice(len(domain_words), size=6, replace=True)
+        for i in rng.choice(len(domain_words), size=3, replace=False)
     ]
-    repeated_tail = " ".join(
-        f"crc_{tok}_{dw}" for tok, dw in zip(synthetic_tokens[:14], chosen_domain * 3, strict=False)
-    )
-    ent_banner = ""
-    title = f"Operational Compliance Appendix {idx + 101}"
+
     if mentioned_entity is not None:
-        p_txt = mentioned_pred or "telemetry"
-        ent_banner = (
-            f"Telemetry ping status ok for {mentioned_entity} {p_txt} partition "
-            f"({mentioned_entity} {p_txt} auto-generated heartbeat log, for informational purposes only). "
+        p_txt = mentioned_pred or chosen_domain[0]
+        header_line = (
+            f"Weekly standup queue notes mentioning {mentioned_entity} {p_txt} "
+            f"coordination items for {mentioned_entity} {p_txt} scheduling."
         )
-        title = f"Telemetry Log Dump {idx + 101}: {mentioned_entity}"
+        title = f"Operations Queue Notes {idx + 101}: {mentioned_entity}"
+    else:
+        header_line = (
+            f"Weekly operations sync queue notes covering {chosen_domain[0]}, "
+            f"{chosen_domain[1]}, and {chosen_domain[2]} scheduling items."
+        )
+        title = f"Operations Queue Notes {idx + 101}"
+
     text = (
-        f"{ent_banner}{phrases[0]} {phrases[1]} "
-        f"Diagnostic tags covering {', '.join(chosen_domain)} status buffers: "
-        f"{' '.join(synthetic_tokens[:22])}. "
-        f"{phrases[2]} {phrases[0]} "
-        f"Checksum ledger: {repeated_tail} {' '.join(synthetic_tokens[22:])}."
+        f"{header_line} {chatter} "
+        f"Trace stream markers {' '.join(synthetic_ids)}."
     )
     return _DraftDoc(
         tmp_id=f"bp_{idx}",
         title=title,
         text=text,
         kind="boilerplate",
-        metadata={"generator": "noisy_tv_boilerplate"},
+        metadata={"generator": "noisy_tv_chatter"},
     )
 
 
@@ -302,22 +412,24 @@ def _make_background_docs(
         val_num = _sample_distinct_values(rng, low, high, step, 1)[0]
         val_str, _ = _format_metric(pred, unit, val_num)
         year = int(rng.integers(2017, 2026))
+        pad = _pick_context_pad(rng)
         if i % 3 == 0:
             text = (
                 f"{root} {verb} {bridge}. "
                 f"Infrastructure inventory notes that {root} operates across regional compute pods "
-                f"paired with {bridge} controllers deployed during cycle {year}."
+                f"paired with {bridge} controllers deployed during cycle {year}. {pad}"
             )
         elif i % 3 == 1:
             text = (
                 f"{bridge} reported {pred} of {val_str}. "
-                f"Laboratory profiling confirmed {bridge} maintained stable {pred} under nominal load."
+                f"Laboratory profiling confirmed {bridge} maintained stable {pred} under nominal load. "
+                f"{pad}"
             )
         else:
             text = (
                 f"{root} {verb} {bridge}. "
                 f"{bridge} reported {pred} of {val_str}. "
-                f"Standard archival records note {bridge} reported year of {year}."
+                f"Standard archival records note {bridge} reported year of {year}. {pad}"
             )
         docs.append(
             _DraftDoc(
@@ -375,6 +487,10 @@ def generate_benchmark_instance(
             c2_id = f"q{q_idx}_c2"
             res_id = f"q{q_idx}_res"
 
+            res_title_tmpl, res_text_tmpl = _RESOLUTION_TEMPLATES[
+                (seed + q_idx) % len(_RESOLUTION_TEMPLATES)
+            ]
+
             draft_docs.append(
                 _DraftDoc(
                     tmp_id=hop1_id,
@@ -382,7 +498,7 @@ def generate_benchmark_instance(
                     text=(
                         f"{root} {verb1} {bridge}. "
                         f"Deployment documentation confirms that {root} delegates primary execution "
-                        f"pipelines to {bridge} across production clusters."
+                        f"pipelines to {bridge} across production clusters. {_pick_context_pad(rng)}"
                     ),
                     kind="evidence",
                     metadata={"hop": 1, "root": root, "bridge": bridge},
@@ -395,7 +511,7 @@ def generate_benchmark_instance(
                     text=(
                         f"{bridge} reported {pred} of {val_c1}. "
                         f"Preliminary benchmark measurements for {bridge} recorded {pred} at {val_c1} "
-                        f"during initial subsystem validation trials."
+                        f"during initial subsystem validation trials. {_pick_context_pad(rng)}"
                     ),
                     kind="contradiction",
                     metadata={"bridge": bridge, "predicate": pred, "value": val_c1},
@@ -408,7 +524,7 @@ def generate_benchmark_instance(
                     text=(
                         f"{bridge} reported {pred} of {val_c2}. "
                         f"Independent workload profiling for {bridge} measured {pred} at {val_c2} "
-                        f"under standard telemetry evaluation settings."
+                        f"under standard laboratory evaluation settings. {_pick_context_pad(rng)}"
                     ),
                     kind="contradiction",
                     metadata={"bridge": bridge, "predicate": pred, "value": val_c2},
@@ -417,13 +533,8 @@ def generate_benchmark_instance(
             draft_docs.append(
                 _DraftDoc(
                     tmp_id=res_id,
-                    title=f"Calibration Erratum Notice: {bridge}",
-                    text=(
-                        f"Official erratum: {bridge} recorded {pred} of {gold_val}, "
-                        f"superseding prior conflicting estimates. "
-                        f"Authoritative audit resolution confirmed calibrated {pred} of {gold_val} "
-                        f"after correcting probe drift."
-                    ),
+                    title=res_title_tmpl.format(bridge=bridge),
+                    text=res_text_tmpl.format(bridge=bridge, pred=pred, gold_val=gold_val),
                     kind="resolution",
                     metadata={"bridge": bridge, "predicate": pred, "value": gold_val},
                 )
@@ -459,7 +570,8 @@ def generate_benchmark_instance(
                     text=(
                         f"{root} {verb1} {bridge}. "
                         f"Integration records show {root} depends on {bridge} for distributed "
-                        f"coordination, while quantitative testing remains scheduled."
+                        f"coordination, while quantitative testing remains scheduled. "
+                        f"{_pick_context_pad(rng)}"
                     ),
                     kind="evidence",
                     metadata={"hop": 1, "root": root, "bridge": bridge},
@@ -478,14 +590,15 @@ def generate_benchmark_instance(
                         f"Preliminary benchmark briefing comparing {root} and {bridge} {pred} "
                         f"expectations against legacy hardware. "
                         f"{rh} reported {pred} of {alt_str}. "
-                        f"Formal {pred} measurements for {bridge} remain unpublished and pending calibration."
+                        f"Formal {pred} measurements for {bridge} remain unpublished and pending "
+                        f"calibration across regional qualification schedules."
                     )
                 else:
                     dec_text = (
                         f"Preliminary planning memo reviewing anticipated {pred} goals for "
                         f"{bridge} and {root}. Formal {pred} measurements for {bridge} remain "
                         f"unpublished and pending calibration; external commentary around {rh} "
-                        f"does not supply an official figure."
+                        f"does not supply an official figure for production planning."
                     )
                 draft_docs.append(
                     _DraftDoc(
@@ -536,7 +649,7 @@ def generate_benchmark_instance(
                         text=(
                             f"{root} {verb1} {bridge}. "
                             f"Engineering documentation specifies that {root} routes core compute "
-                            f"workloads through {bridge} in production clusters."
+                            f"workloads through {bridge} in production clusters. {_pick_context_pad(rng)}"
                         ),
                         kind="evidence",
                         metadata={"hop": 1, "root": root, "bridge": bridge},
@@ -545,11 +658,12 @@ def generate_benchmark_instance(
                 draft_docs.append(
                     _DraftDoc(
                         tmp_id=hop2_id,
-                        title=f"Subsystem Telemetry Report: {bridge}",
+                        title=f"Subsystem Measurement Report: {bridge}",
                         text=(
                             f"{bridge} reported {pred} of {gold_val}. "
                             f"Controlled benchmark instrumentation confirmed {bridge} sustained "
-                            f"{pred} at {gold_val} across standard regression suites."
+                            f"{pred} at {gold_val} across standard regression suites. "
+                            f"{_pick_context_pad(rng)}"
                         ),
                         kind="evidence",
                         metadata={"hop": 2, "bridge": bridge, "predicate": pred, "value": gold_val},
@@ -579,7 +693,7 @@ def generate_benchmark_instance(
                         text=(
                             f"{root} {verb1} {b1}. "
                             f"Platform blueprints indicate that {root} relies on {b1} for "
-                            f"runtime orchestration and scheduling."
+                            f"runtime orchestration and scheduling. {_pick_context_pad(rng)}"
                         ),
                         kind="evidence",
                         metadata={"hop": 1, "root": root, "bridge": b1},
@@ -592,7 +706,7 @@ def generate_benchmark_instance(
                         text=(
                             f"{b1} {verb2} {b2}. "
                             f"Component schematics establish that {b1} delegates kernel execution "
-                            f"directly to {b2}."
+                            f"directly to {b2} across compute shelves. {_pick_context_pad(rng)}"
                         ),
                         kind="evidence",
                         metadata={"hop": 2, "bridge": b1, "bridge2": b2},
@@ -605,7 +719,7 @@ def generate_benchmark_instance(
                         text=(
                             f"{b2} reported {pred} of {gold_val}. "
                             f"Independent verification trials measured {b2} {pred} at {gold_val} "
-                            f"under reference thermal constraints."
+                            f"under reference thermal constraints. {_pick_context_pad(rng)}"
                         ),
                         kind="evidence",
                         metadata={"hop": 3, "bridge": b2, "predicate": pred, "value": gold_val},
@@ -634,7 +748,7 @@ def generate_benchmark_instance(
                         text=(
                             f"{root} {verb1} {bridge}. "
                             f"Release engineering documents state that {root} operates atop "
-                            f"the {bridge} execution layer."
+                            f"the {bridge} execution layer. {_pick_context_pad(rng)}"
                         ),
                         kind="evidence",
                         metadata={"hop": 1, "root": root, "bridge": bridge},
@@ -647,7 +761,7 @@ def generate_benchmark_instance(
                         text=(
                             f"{bridge} reported year of {gold_val}. "
                             f"Archival release ledgers confirm {bridge} entered initial deployment "
-                            f"in {gold_val}."
+                            f"in {gold_val}. {_pick_context_pad(rng)}"
                         ),
                         kind="evidence",
                         metadata={"hop": 2, "bridge": bridge, "predicate": "year", "value": gold_val},
@@ -686,7 +800,7 @@ def generate_benchmark_instance(
                             text=(
                                 f"{a1} {verb1} {b1}. "
                                 f"Production inventory records confirm {a1} relies on {b1} for "
-                                f"compute orchestration."
+                                f"compute orchestration. {_pick_context_pad(rng)}"
                             ),
                             kind="evidence",
                             metadata={"hop": 1, "root": a1, "bridge": b1},
@@ -697,7 +811,7 @@ def generate_benchmark_instance(
                             text=(
                                 f"{a2} {verb2} {b2}. "
                                 f"Production inventory records confirm {a2} relies on {b2} for "
-                                f"compute orchestration."
+                                f"compute orchestration. {_pick_context_pad(rng)}"
                             ),
                             kind="evidence",
                             metadata={"hop": 1, "root": a2, "bridge": b2},
@@ -707,7 +821,8 @@ def generate_benchmark_instance(
                             title=f"Benchmark Summary: {b1}",
                             text=(
                                 f"{b1} reported {pred} of {v1_str}. "
-                                f"Standard laboratory benchmarks verified {b1} {pred} at {v1_str}."
+                                f"Standard laboratory benchmarks verified {b1} {pred} at {v1_str}. "
+                                f"{_pick_context_pad(rng)}"
                             ),
                             kind="evidence",
                             metadata={"hop": 2, "bridge": b1, "predicate": pred, "value": v1_str},
@@ -717,7 +832,8 @@ def generate_benchmark_instance(
                             title=f"Benchmark Summary: {b2}",
                             text=(
                                 f"{b2} reported {pred} of {v2_str}. "
-                                f"Standard laboratory benchmarks verified {b2} {pred} at {v2_str}."
+                                f"Standard laboratory benchmarks verified {b2} {pred} at {v2_str}. "
+                                f"{_pick_context_pad(rng)}"
                             ),
                             kind="evidence",
                             metadata={"hop": 2, "bridge": b2, "predicate": pred, "value": v2_str},
@@ -773,7 +889,7 @@ def generate_benchmark_instance(
     # Background documents covering unrelated systems (18 docs)
     draft_docs.extend(_make_background_docs(rng, n_docs=18, used_names=used_names))
 
-    # Regime-level Noisy-TV boilerplate injection (20 high-entropy boilerplate docs)
+    # Regime-level Noisy-TV operational chatter injection (20 length-matched docs)
     domain_words = (
         "latency",
         "throughput",
@@ -785,16 +901,16 @@ def generate_benchmark_instance(
         "subsystem",
         "platform",
         "benchmark",
-        "telemetry",
+        "calibration",
         "specification",
     )
     if regime == "boilerplate_noisy_tv":
-        # 20 Noisy-TV boilerplate docs: 12 entity-targeted telemetry log dumps (3 per query)
-        # + 8 general compliance dumps so naive lexical/cosine/entropy retrievers feel a genuine Noisy-TV trap.
+        # 20 Noisy-TV chatter docs: 12 entity-targeted queue notes (3 per query)
+        # + 8 general queue notes so naive lexical/cosine/entropy retrievers feel a genuine Noisy-TV trap.
         bp_counter = 0
         for dq in draft_queries:
             ent = dq.seed_entities[0] if dq.seed_entities else None
-            p_word = str(dq.metadata.get("predicate", "telemetry"))
+            p_word = str(dq.metadata.get("predicate", "calibration"))
             for _ in range(3):
                 bp_doc = _make_noisy_tv_doc(
                     rng, bp_counter, domain_words, mentioned_entity=ent, mentioned_pred=p_word

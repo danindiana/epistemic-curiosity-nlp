@@ -197,3 +197,55 @@ def test_cli_and_mcp_server(tmp_path: pathlib.Path) -> None:
 
     # Ensure ClaimTriple import exercised
     assert ClaimTriple("a", "b", "c", 1.0, "d", "s").polarity == 1.0
+
+
+def test_redteam_regressions_anti_peeking_fisher_active_and_collisions(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify all Red-Team Audit regressions (C1, C3, H4, H5, M3):
+    - HybridFisherRaoIndex rejects duplicate doc_ids and keeps Fisher-Rao kernel active on cold start.
+    - load_documents_from_paths generates collision-free IDs across subdirectories.
+    - ActiveCorpusExplorer & CLI emit contradiction_witnesses.
+    - MCP server enforces -32602 Invalid Params and ECNLP_ALLOWED_ROOTS sandbox.
+    """
+    # H5: duplicate filename collision across subdirs
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "report.md").write_text("Vega Core reported latency of 12 ms.\n", encoding="utf-8")
+    (tmp_path / "b" / "report.md").write_text("Vega Core reported latency of 89 ms.\n", encoding="utf-8")
+    loaded = load_documents_from_paths([tmp_path])
+    assert len(loaded) == 2
+    assert len({d.doc_id for d in loaded}) == 2
+
+    # H5: HybridFisherRaoIndex rejects duplicate doc_ids
+    with pytest.raises(ValueError, match="Duplicate"):
+        HybridFisherRaoIndex([loaded[0], loaded[0]], seed=0)
+
+    # C3: Fisher-Rao retrieval kernel is active on cold start (score differs from pure cosine!)
+    docs, queries = generate_benchmark_instance("clean_multihop", seed=2, n_queries=1)
+    idx = HybridFisherRaoIndex(docs, seed=2)
+    h_fr = idx.search_fisher_rao(queries[0].question, top_k=3, record_access=False)
+    assert any(not math.isclose(h.score, h.cosine_score, abs_tol=1e-6) for h in h_fr)
+
+    # H4: CLI audit actually prints contradiction witnesses
+    assert cli_main(["audit", str(tmp_path), "--budget", "500"]) == 0
+    captured = capsys.readouterr().out
+    assert "Detected Contradiction Witnesses" in captured
+
+    # M3: MCP invalid params -> -32602 & sandbox enforcement
+    bad_resp = handle_jsonrpc_message(
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "ecnlp_audit_documents", "arguments": {}}}
+    )
+    assert bad_resp is not None and bad_resp["error"]["code"] == -32602
+
+    monkeypatch.setenv("ECNLP_ALLOWED_ROOTS", str(tmp_path / "a"))
+    blocked = handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "ecnlp_audit_documents", "arguments": {"paths": [str(tmp_path / "b")]}},
+        }
+    )
+    assert blocked is not None and blocked["error"]["code"] == -32602
+

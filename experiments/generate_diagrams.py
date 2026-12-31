@@ -297,12 +297,13 @@ def make_regime_bars_and_abstention(summary: dict[str, Any], out_path: pathlib.P
 
 
 def make_auditor_diagram(auditor_res: dict[str, Any], out_path: pathlib.Path) -> None:
-    strategies = ["c_q_active", "sequential", "random", "longest_first"]
-    strat_labels = ["C(q) Active\n(Ours)", "Sequential", "Random", "Longest-First"]
-    colors = [EMERALD, MUTED_COL, BLUE, ROSE]
+    strategies = ["c_q_active", "tfidf_novelty", "shortest_first", "sequential", "random", "longest_first"]
+    strat_labels = ["C(q)\nActive", "TF-IDF\nNovelty", "Shortest\nFirst", "Sequential", "Random", "Longest\nFirst"]
+    colors = [EMERALD, CYAN, VIOLET, MUTED_COL, BLUE, ROSE]
 
-    fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.9), dpi=200)
+    fig, axes = plt.subplots(1, 3, figsize=(15.2, 5.0), dpi=200)
     fig.patch.set_facecolor(DARK_BG)
+    frac_pct = round(100 * float(auditor_res.get("budget_fraction", 0.45)))
 
     # Panel 1: Contradictions Resolved (contradiction_audit)
     ax = axes[0]
@@ -312,11 +313,11 @@ def make_auditor_diagram(auditor_res: dict[str, Any], out_path: pathlib.Path) ->
     lo = [max(0.0, reg_c[s]["contradictions_resolved"]["mean"] - reg_c[s]["contradictions_resolved"]["ci_low"]) for s in strategies]
     hi = [max(0.0, reg_c[s]["contradictions_resolved"]["ci_high"] - reg_c[s]["contradictions_resolved"]["mean"]) for s in strategies]
     x = np.arange(len(strategies))
-    ax.bar(x, vals, yerr=[lo, hi], color=colors, capsize=4, edgecolor=DARK_BG, error_kw={"ecolor": TEXT_COL})
+    ax.bar(x, vals, yerr=[lo, hi], color=colors, capsize=3, edgecolor=DARK_BG, error_kw={"ecolor": TEXT_COL})
     ax.set_xticks(x)
-    ax.set_xticklabels(strat_labels, fontsize=8.8)
+    ax.set_xticklabels(strat_labels, fontsize=8.0)
     ax.set_ylabel("Resolved H^1 Contradictions (Mean)")
-    ax.set_title("Contradiction Resolution\n(contradiction_audit, budget=900 tok)", fontweight="bold", fontsize=9.8)
+    ax.set_title(f"Contradiction Resolution\n(contradiction_audit, {frac_pct}% budget)", fontweight="bold", fontsize=9.8)
     ax.grid(axis="y", color=GRID_COL, linestyle="--", alpha=0.6)
 
     # Panel 2: Unique Claims Extracted (boilerplate_noisy_tv)
@@ -326,11 +327,11 @@ def make_auditor_diagram(auditor_res: dict[str, Any], out_path: pathlib.Path) ->
     vals = [reg_b[s]["unique_claims"]["mean"] for s in strategies]
     lo = [max(0.0, reg_b[s]["unique_claims"]["mean"] - reg_b[s]["unique_claims"]["ci_low"]) for s in strategies]
     hi = [max(0.0, reg_b[s]["unique_claims"]["ci_high"] - reg_b[s]["unique_claims"]["mean"]) for s in strategies]
-    ax.bar(x, vals, yerr=[lo, hi], color=colors, capsize=4, edgecolor=DARK_BG, error_kw={"ecolor": TEXT_COL})
+    ax.bar(x, vals, yerr=[lo, hi], color=colors, capsize=3, edgecolor=DARK_BG, error_kw={"ecolor": TEXT_COL})
     ax.set_xticks(x)
-    ax.set_xticklabels(strat_labels, fontsize=8.8)
+    ax.set_xticklabels(strat_labels, fontsize=8.0)
     ax.set_ylabel("Unique Factual Claims Read")
-    ax.set_title("Factual Claim Yield Under Noise\n(boilerplate_noisy_tv, budget=900 tok)", fontweight="bold", fontsize=9.8)
+    ax.set_title(f"Factual Claim Yield Under Noise\n(boilerplate_noisy_tv, {frac_pct}% budget)", fontweight="bold", fontsize=9.8)
     ax.grid(axis="y", color=GRID_COL, linestyle="--", alpha=0.6)
 
     # Panel 3: Noise Document Ratio Read (boilerplate_noisy_tv)
@@ -339,11 +340,11 @@ def make_auditor_diagram(auditor_res: dict[str, Any], out_path: pathlib.Path) ->
     vals = [100.0 * reg_b[s]["noise_docs_read_ratio"]["mean"] for s in strategies]
     lo = [max(0.0, 100.0 * (reg_b[s]["noise_docs_read_ratio"]["mean"] - reg_b[s]["noise_docs_read_ratio"]["ci_low"])) for s in strategies]
     hi = [max(0.0, 100.0 * (reg_b[s]["noise_docs_read_ratio"]["ci_high"] - reg_b[s]["noise_docs_read_ratio"]["mean"])) for s in strategies]
-    ax.bar(x, vals, yerr=[lo, hi], color=colors, capsize=4, edgecolor=DARK_BG, error_kw={"ecolor": TEXT_COL})
+    ax.bar(x, vals, yerr=[lo, hi], color=colors, capsize=3, edgecolor=DARK_BG, error_kw={"ecolor": TEXT_COL})
     ax.set_xticks(x)
-    ax.set_xticklabels(strat_labels, fontsize=8.8)
+    ax.set_xticklabels(strat_labels, fontsize=8.0)
     ax.set_ylabel("Boilerplate Docs Read (%) ↓")
-    ax.set_title("Boilerplate Distractor Exposure ↓\n(boilerplate_noisy_tv, budget=900 tok)", fontweight="bold", fontsize=9.8)
+    ax.set_title(f"Boilerplate Distractor Exposure ↓\n(boilerplate_noisy_tv, {frac_pct}% budget)", fontweight="bold", fontsize=9.8)
     ax.grid(axis="y", color=GRID_COL, linestyle="--", alpha=0.6)
 
     fig.suptitle(
