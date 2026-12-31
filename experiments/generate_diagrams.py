@@ -28,12 +28,15 @@ BLUE = "#3B82F6"
 METHOD_LABELS: dict[str, str] = {
     "fixed_topk_cosine": "Fixed Top-K Cosine",
     "iterative_bm25_naive": "Iterative BM25/TF-IDF",
+    "shortest_first_rag": "Shortest-First (Length Ctrl)",
     "entropy_only_rag": "Entropy-Only RAG",
     "mind_uncertainty_rag": "MIND Uncertainty RAG",
     "logtoku_dirichlet_rag": "LogTokU Dirichlet",
     "committee_disagreement_rag": "Committee Disagreement",
+    "committee_plus_sheaf": "Committee + Sheaf (Abl.)",
     "fisher_rao_retrieval_rag": "Fisher-Rao Retrieval",
     "gehc_nlp_belief_shift": "GEHC-NLP Belief Shift",
+    "c_q_no_cost": "C(q) No-Cost (Abl.)",
     "c_q_hybrid_curiosity": "C(q) Hybrid Curiosity",
 }
 
@@ -229,9 +232,9 @@ def make_heatmap(summary: dict[str, Any], out_path: pathlib.Path) -> None:
         cb.ax.tick_params(colors=TEXT_COL, labelsize=8)
 
     fig.suptitle(
-        f"Adversarial NLP Curiosity Matrix — {summary['manifest']['total_episodes']:,} Episodes ({summary['manifest']['seeds']} Matched Seeds x 5 Regimes x 9 Policies)",
+        f"Held-Out Template Split Matrix — {summary['manifest']['splits']['heldout']['episodes']:,} Held-Out Episodes ({summary['manifest']['seeds_per_split']} Matched Seeds x 5 Regimes x {len(methods)} Policies)",
         color=TEXT_COL,
-        fontsize=12.5,
+        fontsize=12.0,
         fontweight="bold",
         y=0.98,
     )
@@ -242,37 +245,29 @@ def make_heatmap(summary: dict[str, Any], out_path: pathlib.Path) -> None:
 
 def make_regime_bars_and_abstention(summary: dict[str, Any], out_path: pathlib.Path) -> None:
     methods = list(METHOD_LABELS.keys())
-    regimes = list(REGIME_LABELS.keys())
 
     fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.8), dpi=200)
     fig.patch.set_facecolor(DARK_BG)
 
-    # Left: Overall macro calibrated accuracy across all 5 regimes + bootstrap CI
+    # Left: Dev vs Held-Out Macro Calibrated Accuracy across all 12 policies
     ax = axes[0]
     _style_ax(ax)
-    macro_means = []
-    macro_lo = []
-    macro_hi = []
-    for m in methods:
-        reg_vals = [100.0 * summary["by_regime_method"][r][m]["calibrated_acc"]["mean"] for r in regimes]
-        macro_means.append(float(np.mean(reg_vals)))
-        macro_lo.append(float(np.mean([100.0 * summary["by_regime_method"][r][m]["calibrated_acc"]["iqm_ci_low"] for r in regimes])))
-        macro_hi.append(float(np.mean([100.0 * summary["by_regime_method"][r][m]["calibrated_acc"]["iqm_ci_high"] for r in regimes])))
+    dev_means = [100.0 * summary["dev"]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
+    held_means = [100.0 * summary["heldout"]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
     y = np.arange(len(methods))
-    colors = [EMERALD if m == "c_q_hybrid_curiosity" else (CYAN if "fisher" in m or "gehc" in m or "committee" in m else (VIOLET if "logtoku" in m or "mind" in m else MUTED_COL)) for m in methods]
-    bars = ax.barh(y, macro_means, color=colors, edgecolor=DARK_BG, height=0.66)
-    err_lo = [max(0.0, mm - lo) for mm, lo in zip(macro_means, macro_lo, strict=True)]
-    err_hi = [max(0.0, hi - mm) for mm, hi in zip(macro_means, macro_hi, strict=True)]
-    ax.errorbar(macro_means, y, xerr=[err_lo, err_hi], fmt="none", ecolor=TEXT_COL, elinewidth=1.2, capsize=3)
+    h_b = 0.36
+    ax.barh(y - h_b / 2, dev_means, height=h_b, color=VIOLET, alpha=0.82, label="Dev Templates (Family A)")
+    bars = ax.barh(y + h_b / 2, held_means, height=h_b, color=EMERALD, label="Held-Out Templates (Family B)")
     ax.set_yticks(y)
-    ax.set_yticklabels([METHOD_LABELS[m] for m in methods])
+    ax.set_yticklabels([METHOD_LABELS[m] for m in methods], fontsize=8.3)
     ax.invert_yaxis()
-    ax.set_xlim(0, 108)
-    ax.set_xlabel("Macro Calibrated Accuracy Across All 5 Regimes (%)")
-    ax.set_title("Overall Calibrated Performance (5-Regime Macro Mean)", fontweight="bold")
+    ax.set_xlim(0, 110)
+    ax.set_xlabel("5-Regime Macro Calibrated Accuracy (%)")
+    ax.set_title("Dev vs. Held-Out Template Generalization", fontweight="bold")
     ax.grid(axis="x", color=GRID_COL, linestyle="--", alpha=0.6)
-    for bar, val in zip(bars, macro_means, strict=True):
-        ax.text(min(104, val + 2.2), bar.get_y() + bar.get_height() / 2, f"{val:.1f}%", va="center", color=TEXT_COL, fontsize=8.5, fontweight="bold")
+    ax.legend(loc="lower right", facecolor=DARK_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL, fontsize=8.0)
+    for bar, val in zip(bars, held_means, strict=True):
+        ax.text(min(105, val + 1.8), bar.get_y() + bar.get_height() / 2, f"{val:.1f}%", va="center", color=TEXT_COL, fontsize=7.8, fontweight="bold")
 
     # Right: Contradiction Recall (contradiction_audit) vs Calibrated Abstention (unanswerable_boundary)
     ax2 = axes[1]

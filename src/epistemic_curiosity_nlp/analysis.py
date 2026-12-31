@@ -10,8 +10,21 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
+from epistemic_curiosity_nlp import benchmark as _benchmark
 from epistemic_curiosity_nlp.benchmark import METHODS, PREREGISTERED_CONTRASTS, REGIMES
 from epistemic_curiosity_nlp.types import EpisodeResult
+
+_DEFAULT_ABLATION_CONTRASTS: tuple[tuple[str, str], ...] = (
+    ("c_q_hybrid_curiosity", "c_q_no_cost"),
+    ("c_q_hybrid_curiosity", "shortest_first_rag"),
+    ("committee_plus_sheaf", "committee_disagreement_rag"),
+    ("c_q_hybrid_curiosity", "committee_plus_sheaf"),
+)
+
+
+def _get_ablation_contrasts() -> tuple[tuple[str, str], ...]:
+    """Read ABLATION_CONTRASTS from benchmark.py with safe fallback."""
+    return tuple(getattr(_benchmark, "ABLATION_CONTRASTS", _DEFAULT_ABLATION_CONTRASTS))
 
 
 def _clamp_std(val: float) -> float:
@@ -299,6 +312,66 @@ def _apply_family_adjustments(entries: list[dict[str, Any]]) -> None:
         entry["p_bh_fdr_family"] = p_bh_fam
 
 
+def _build_contrast_tables(
+    contrast_pairs: Sequence[tuple[str, str]],
+    present_methods: Sequence[str],
+    present_regimes: Sequence[str],
+    overall_seed_means: dict[str, dict[str, dict[int, float]]],
+    rm_seed_means: dict[tuple[str, str], dict[str, dict[int, float]]],
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, list[dict[str, Any]]]]]:
+    """Compute overall and per-regime paired Wilcoxon contrast tables with family adjustments."""
+    active_contrasts = [
+        (a, b) for a, b in contrast_pairs if a in present_methods and b in present_methods
+    ]
+
+    contrasts_overall: dict[str, list[dict[str, Any]]] = {}
+    overall_family_entries: list[dict[str, Any]] = []
+    for metric_key, out_name in (
+        ("calibrated_correct", "calibrated_acc"),
+        ("distractor_rate", "distractor_rate"),
+    ):
+        raw_list = [
+            _paired_wilcoxon_contrast(
+                a,
+                b,
+                overall_seed_means[a][metric_key],
+                overall_seed_means[b][metric_key],
+                out_name,
+            )
+            for a, b in active_contrasts
+        ]
+        adjusted_list = _apply_contrast_adjustments(raw_list)
+        contrasts_overall[out_name] = adjusted_list
+        overall_family_entries.extend(adjusted_list)
+    _apply_family_adjustments(overall_family_entries)
+
+    contrasts_by_regime: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    regime_family_entries: list[dict[str, Any]] = []
+    for reg in present_regimes:
+        contrasts_by_regime[reg] = {}
+        for metric_key, out_name in (
+            ("calibrated_correct", "calibrated_acc"),
+            ("distractor_rate", "distractor_rate"),
+        ):
+            raw_list = [
+                _paired_wilcoxon_contrast(
+                    a,
+                    b,
+                    rm_seed_means.get((reg, a), {}).get(metric_key, {}),
+                    rm_seed_means.get((reg, b), {}).get(metric_key, {}),
+                    out_name,
+                )
+                for a, b in active_contrasts
+                if (reg, a) in rm_seed_means and (reg, b) in rm_seed_means
+            ]
+            adjusted_list = _apply_contrast_adjustments(raw_list)
+            contrasts_by_regime[reg][out_name] = adjusted_list
+            regime_family_entries.extend(adjusted_list)
+    _apply_family_adjustments(regime_family_entries)
+
+    return contrasts_overall, contrasts_by_regime
+
+
 def _normalize_records(records: Sequence[dict[str, Any] | EpisodeResult]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for r in records:
@@ -399,10 +472,11 @@ def _aggregate_seed_bucket(
 def summarize_benchmark(
     records: Sequence[dict[str, Any] | EpisodeResult],
 ) -> dict[str, Any]:
-    """Aggregate benchmark episodes with seed-level independence and pre-registered contrasts."""
+    """Aggregate benchmark episodes with seed-level independence, pre-registered and ablation contrasts."""
     norm = _normalize_records(records)
+    known_methods = tuple(getattr(_benchmark, "METHODS", METHODS))
     present_regimes = [r for r in REGIMES if any(e["regime"] == r for e in norm)]
-    present_methods = [m for m in METHODS if any(e["method"] == m for e in norm)]
+    present_methods = [m for m in known_methods if any(e["method"] == m for e in norm)]
     for e in norm:
         if e["regime"] not in present_regimes:
             present_regimes.append(e["regime"])
@@ -478,57 +552,23 @@ def summarize_benchmark(
         overall_by_method[meth] = ov_summary
         overall_seed_means[meth] = s_means
 
-    # Pre-registered paired Wilcoxon contrasts (overall & per regime) on calibrated_acc and distractor_rate
-    active_contrasts = [
-        (a, b)
-        for a, b in PREREGISTERED_CONTRASTS
-        if a in present_methods and b in present_methods
-    ]
+    prereg_pairs = tuple(getattr(_benchmark, "PREREGISTERED_CONTRASTS", PREREGISTERED_CONTRASTS))
+    contrasts_overall, contrasts_by_regime = _build_contrast_tables(
+        prereg_pairs,
+        present_methods,
+        present_regimes,
+        overall_seed_means,
+        rm_seed_means,
+    )
 
-    contrasts_overall: dict[str, list[dict[str, Any]]] = {}
-    overall_family_entries: list[dict[str, Any]] = []
-    for metric_key, out_name in (
-        ("calibrated_correct", "calibrated_acc"),
-        ("distractor_rate", "distractor_rate"),
-    ):
-        raw_list = [
-            _paired_wilcoxon_contrast(
-                a,
-                b,
-                overall_seed_means[a][metric_key],
-                overall_seed_means[b][metric_key],
-                out_name,
-            )
-            for a, b in active_contrasts
-        ]
-        adjusted_list = _apply_contrast_adjustments(raw_list)
-        contrasts_overall[out_name] = adjusted_list
-        overall_family_entries.extend(adjusted_list)
-    _apply_family_adjustments(overall_family_entries)
-
-    contrasts_by_regime: dict[str, dict[str, list[dict[str, Any]]]] = {}
-    regime_family_entries: list[dict[str, Any]] = []
-    for reg in present_regimes:
-        contrasts_by_regime[reg] = {}
-        for metric_key, out_name in (
-            ("calibrated_correct", "calibrated_acc"),
-            ("distractor_rate", "distractor_rate"),
-        ):
-            raw_list = [
-                _paired_wilcoxon_contrast(
-                    a,
-                    b,
-                    rm_seed_means.get((reg, a), {}).get(metric_key, {}),
-                    rm_seed_means.get((reg, b), {}).get(metric_key, {}),
-                    out_name,
-                )
-                for a, b in active_contrasts
-                if (reg, a) in rm_seed_means and (reg, b) in rm_seed_means
-            ]
-            adjusted_list = _apply_contrast_adjustments(raw_list)
-            contrasts_by_regime[reg][out_name] = adjusted_list
-            regime_family_entries.extend(adjusted_list)
-    _apply_family_adjustments(regime_family_entries)
+    ablation_pairs = _get_ablation_contrasts()
+    ablation_contrasts_overall, ablation_contrasts_by_regime = _build_contrast_tables(
+        ablation_pairs,
+        present_methods,
+        present_regimes,
+        overall_seed_means,
+        rm_seed_means,
+    )
 
     return {
         "regimes": present_regimes,
@@ -539,4 +579,6 @@ def summarize_benchmark(
         "overall_by_method": overall_by_method,
         "contrasts_overall": contrasts_overall,
         "contrasts_by_regime": contrasts_by_regime,
+        "ablation_contrasts_overall": ablation_contrasts_overall,
+        "ablation_contrasts_by_regime": ablation_contrasts_by_regime,
     }

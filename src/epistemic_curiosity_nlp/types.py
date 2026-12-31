@@ -57,6 +57,8 @@ class ClaimTriple:
     span: str
     confidence: float = 1.0
     is_authoritative: bool = False
+    published_date: str | None = None  # ISO YYYY-MM-DD parsed from document prose (general recency)
+    published_ord: int | None = None  # date.toordinal() for exact recency ordering without phrase lists
 
 
 @dataclass(frozen=True)

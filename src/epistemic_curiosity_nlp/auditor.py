@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import math
@@ -21,10 +22,52 @@ from epistemic_curiosity_nlp.uncertainty import (
     diagonal_gaussian_fisher_rao_sq,
 )
 
+# Narrowed strictly to explicit errata/retractions (Claude Round-1 P3 / C2).
+# Benchmark resolution documents do NOT match this regex and are resolved via
+# general publication-date temporal recency (>= _RECENCY_SUPERSEDE_DAYS).
 _AUTHORITATIVE_RE = re.compile(
-    r"\b(?:authoritative\s+audit|official\s+erratum|supersedes\s+(?:prior|earlier|previous)|"
-    r"verified\s+correction|confirmed\s+value|official\s+audit|authoritative\s+correction|"
-    r"audit\s+resolution|officially\s+confirmed|final\s+verified|erratum\s+notice)\b",
+    r"\b(?:erratum|retraction|retracted)\b",
+    re.IGNORECASE,
+)
+_RECENCY_SUPERSEDE_DAYS = 90
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+_ISO_DATE_RE = re.compile(r"\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b")
+_MDY_DATE_RE = re.compile(
+    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?\s+(\d{1,2}),?\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_DMY_DATE_RE = re.compile(
+    r"\b(\d{1,2})\s+"
+    r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?,?\s+(\d{4})\b",
     re.IGNORECASE,
 )
 _NEGATION_RE = re.compile(
@@ -38,15 +81,9 @@ _SUPERSEDED_CLAUSE_RE = re.compile(
     re.IGNORECASE,
 )
 _LEAD_PREFIX_RE = re.compile(
-    r"^(?:(?:official\s+erratum|authoritative\s+audit(?:\s+resolution)?|verified\s+correction|"
-    r"confirmed\s+value|erratum(?:\s+notice)?|audit\s+update|correction|note|update)\s*[:\-]\s*|"
-    r"(?:an?\s+)?(?:official\s+erratum|authoritative\s+audit|verified\s+correction)\s+"
-    r"(?:confirms|states|establishes|verifies|reports)\s+(?:that\s+)?|"
+    r"^(?:(?:official\s+erratum|erratum(?:\s+notice)?|retraction(?:\s+notice)?|"
+    r"correction|note|update)\s*[:\-]\s*|"
     r"according\s+to\s+[^,]{2,60},\s*)",
-    re.IGNORECASE,
-)
-_AUDIT_TITLE_RE = re.compile(
-    r"\b(?:erratum|audit|correction|verified|resolution|confirmed|update|supersedes)\b",
     re.IGNORECASE,
 )
 _STOP_WORDS: frozenset[str] = frozenset(
@@ -348,6 +385,42 @@ def _extract_title_subject(title: str) -> str:
     return cleaned or "Document"
 
 
+def _extract_doc_date(text: str) -> tuple[str | None, int | None]:
+    """Extract the latest valid publication date from free text in ISO, MDY, or DMY form."""
+    parsed_dates: list[datetime.date] = []
+    for m in _ISO_DATE_RE.finditer(text):
+        try:
+            dt = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            if 1900 <= dt.year <= 2100:
+                parsed_dates.append(dt)
+        except ValueError:
+            continue
+    for m in _MDY_DATE_RE.finditer(text):
+        month = _MONTH_MAP.get(m.group(1).lower())
+        if month is None:
+            continue
+        try:
+            dt = datetime.date(int(m.group(3)), month, int(m.group(2)))
+            if 1900 <= dt.year <= 2100:
+                parsed_dates.append(dt)
+        except ValueError:
+            continue
+    for m in _DMY_DATE_RE.finditer(text):
+        month = _MONTH_MAP.get(m.group(2).lower())
+        if month is None:
+            continue
+        try:
+            dt = datetime.date(int(m.group(3)), month, int(m.group(1)))
+            if 1900 <= dt.year <= 2100:
+                parsed_dates.append(dt)
+        except ValueError:
+            continue
+    if not parsed_dates:
+        return None, None
+    best = max(parsed_dates)
+    return best.isoformat(), best.toordinal()
+
+
 def extract_claims(doc: Document) -> list[ClaimTriple]:
     """Extract structured factual ``ClaimTriple`` assertions strictly from ``doc.title`` and ``doc.text``.
 
@@ -356,6 +429,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
     claims: list[ClaimTriple] = []
     seen_keys: set[tuple[str, str, str, int]] = set()
 
+    doc_date_iso, doc_date_ord = _extract_doc_date(doc.text)
     doc_is_auth = bool(_AUTHORITATIVE_RE.search(doc.title))
     current_subject = _extract_title_subject(doc.title)
     text_has_auth_header = bool(_AUTHORITATIVE_RE.search(doc.text[:160]))
@@ -408,6 +482,8 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                             span=seg[:240],
                             confidence=confidence,
                             is_authoritative=is_authoritative,
+                            published_date=doc_date_iso,
+                            published_ord=doc_date_ord,
                         )
                     )
             continue
@@ -461,6 +537,8 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                         span=seg[:240],
                         confidence=confidence,
                         is_authoritative=is_authoritative,
+                        published_date=doc_date_iso,
+                        published_ord=doc_date_ord,
                     )
                 )
             break
@@ -586,10 +664,54 @@ class SheafConsistencyAuditor:
                 grouped[key].append(claim)
         return grouped
 
-    def _non_superseded(self, group: list[ClaimTriple]) -> list[ClaimTriple]:
-        auth_affirmative = [c for c in group if c.is_authoritative and c.polarity > 0.0]
-        if auth_affirmative:
+    def _superseding_claims(self, group: list[ClaimTriple]) -> list[ClaimTriple]:
+        """Return superseding affirmative claims via explicit erratum or strict temporal recency.
+
+        A claim value supersedes conflicting claims when either:
+          1. It carries an explicit ``is_authoritative`` erratum/retraction flag and is internally
+             consistent across authoritative sources, OR
+          2. All affirmative claims in the conflicting group carry publication dates and a single
+             distinct value's newest publication date exceeds every conflicting value's newest date
+             by at least ``_RECENCY_SUPERSEDE_DAYS`` (90 days).
+        """
+        affirmative = [c for c in group if c.polarity > 0.0]
+        if not affirmative:
+            return []
+
+        auth_affirmative = [c for c in affirmative if c.is_authoritative]
+        if auth_affirmative and _group_coboundary_energy(auth_affirmative) <= 1e-12:
             return auth_affirmative
+
+        distinct_vals = {_normalize_value(c.value) for c in affirmative}
+        if len(distinct_vals) <= 1:
+            return []
+        if any(c.published_ord is None for c in affirmative):
+            return []
+
+        max_ord_by_val: dict[str, int] = {}
+        for c in affirmative:
+            vk = _normalize_value(c.value)
+            ord_val = int(c.published_ord)  # type: ignore[arg-type]
+            if vk not in max_ord_by_val or ord_val > max_ord_by_val[vk]:
+                max_ord_by_val[vk] = ord_val
+
+        ordered_vals = sorted(max_ord_by_val.items(), key=lambda kv: kv[1], reverse=True)
+        newest_val, newest_ord = ordered_vals[0]
+        second_ord = ordered_vals[1][1]
+        if newest_ord - second_ord >= _RECENCY_SUPERSEDE_DAYS:
+            return [
+                c
+                for c in affirmative
+                if _normalize_value(c.value) == newest_val
+                and c.published_ord is not None
+                and c.published_ord - second_ord >= _RECENCY_SUPERSEDE_DAYS
+            ]
+        return []
+
+    def _non_superseded(self, group: list[ClaimTriple]) -> list[ClaimTriple]:
+        superseding = self._superseding_claims(group)
+        if superseding:
+            return superseding
         return group
 
     def build_sheaf_laplacian(
@@ -639,15 +761,26 @@ class SheafConsistencyAuditor:
                     seen_vals.add(val_key)
                     values.append(val_label)
 
-            auth_claims = [c for c in group if c.is_authoritative and c.polarity > 0.0]
+            superseding = self._superseding_claims(group)
             resolved = False
             resolution_doc_id: str | None = None
-            if auth_claims and _group_coboundary_energy(auth_claims) <= 1e-12:
+            if superseding and _group_coboundary_energy(superseding) <= 1e-12:
                 resolved = True
-                best_auth = max(auth_claims, key=lambda c: (c.confidence, c.doc_id))
-                resolution_doc_id = best_auth.doc_id
+                best_sup = max(
+                    superseding,
+                    key=lambda c: (
+                        1 if c.is_authoritative else 0,
+                        c.published_ord or -1,
+                        c.confidence,
+                        c.doc_id,
+                    ),
+                )
+                resolution_doc_id = best_sup.doc_id
 
-            best_surface = max(group, key=lambda c: (c.is_authoritative, c.confidence)).subject
+            best_surface = max(
+                group,
+                key=lambda c: (c.is_authoritative, c.published_ord or -1, c.confidence),
+            ).subject
             witnesses.append(
                 ContradictionWitness(
                     entity=best_surface or subj_norm,
@@ -672,8 +805,8 @@ class SheafConsistencyAuditor:
             if not affirmative:
                 continue
 
-            auth = [c for c in affirmative if c.is_authoritative]
-            pool = auth if auth else affirmative
+            superseding = self._superseding_claims(group)
+            pool = superseding if superseding else affirmative
 
             support_by_val: dict[str, float] = defaultdict(float)
             best_by_val: dict[str, ClaimTriple] = {}
@@ -681,26 +814,34 @@ class SheafConsistencyAuditor:
                 v_norm = _normalize_value(c.value)
                 support_by_val[v_norm] += float(c.confidence)
                 prev = best_by_val.get(v_norm)
-                if prev is None or (c.confidence, c.doc_id) > (prev.confidence, prev.doc_id):
+                if prev is None or (c.published_ord or -1, c.confidence, c.doc_id) > (
+                    prev.published_ord or -1,
+                    prev.confidence,
+                    prev.doc_id,
+                ):
                     best_by_val[v_norm] = c
 
             winning_val = max(
                 support_by_val.keys(),
-                key=lambda v: (support_by_val[v], best_by_val[v].confidence, best_by_val[v].doc_id),
+                key=lambda v: (
+                    support_by_val[v],
+                    best_by_val[v].published_ord or -1,
+                    best_by_val[v].confidence,
+                    best_by_val[v].doc_id,
+                ),
             )
             resolved_map[key] = best_by_val[winning_val]
 
         return resolved_map
 
 
-def _title_tokens(title: str) -> set[str]:
-    """Extract informative tokens strictly from a document's title (never touching unread body text)."""
-    tokens = re.findall(r"[a-z0-9_]{3,}", title.lower())
-    return {tok for tok in tokens if tok not in _STOP_WORDS}
-
-
 class ActiveCorpusExplorer:
-    """Budgeted active corpus explorer using PGIS cost-normalized curiosity ``C(d)`` with zero unread-text peeking."""
+    """Budgeted active corpus explorer using PGIS cost-normalized curiosity ``C(d)``.
+
+    No direct access to unread document bodies and zero title keyword shortcuts:
+    selection uses strictly token counts, shared corpus embeddings/TF-IDF index,
+    and online feedback learned from already-read documents.
+    """
 
     def __init__(self, docs: list[Document], seed: int = 42) -> None:
         self._docs: list[Document] = list(docs)
@@ -709,34 +850,29 @@ class ActiveCorpusExplorer:
         self._index = HybridFisherRaoIndex(self._docs, seed=self._seed)
         self._auditor = SheafConsistencyAuditor()
 
-        # Strictly unread-safe metadata ONLY: (title, tokens) header and L2-normalized SVD embedding
+        # Strictly unread-safe metadata ONLY: token length header and shared SVD embedding
         self._headers: list[tuple[str, int]] = [
             self._index.get_doc_header(did) for did in self._doc_ids
         ]
         self._embeddings: list[np.ndarray] = [
             self._index.get_embedding(did) for did in self._doc_ids
         ]
-        self._title_sets: list[set[str]] = [_title_tokens(title) for title, _ in self._headers]
-        self._title_is_audit: list[bool] = [
-            bool(_AUDIT_TITLE_RE.search(title)) for title, _ in self._headers
-        ]
 
     def _score_candidate(
         self,
         idx: int,
         read_indices: list[int],
-        entity_claim_counts: dict[str, int],
-        bridge_terms: set[str],
+        bridge_query_sims: np.ndarray | None,
         bridge_doc_vecs: list[np.ndarray],
         lp_history: list[tuple[np.ndarray, float]],
         repelled_vecs: list[np.ndarray],
         unresolved_witnesses: list[ContradictionWitness],
+        witness_query_sims: list[np.ndarray],
     ) -> tuple[float, dict[str, float]]:
         doc_id = self._doc_ids[idx]
         _, tokens = self._headers[idx]
         emb = self._embeddings[idx]
         var = self._index.doc_variance(doc_id)
-        title_toks = self._title_sets[idx]
 
         # Online learned noise avoidance strictly from already-read repelled embeddings
         if repelled_vecs:
@@ -769,19 +905,21 @@ class ActiveCorpusExplorer:
             raw_novelty = 0.55 * fr_nov + 0.45 * cos_nov
         info_gain = float(np.clip(raw_novelty * trust_factor, 0.0, 1.0))
 
-        # G(d) in [0, 1]: Title-word / embedding bridge overlap with unresolved entities seen in read docs
-        if not bridge_terms:
-            raw_cap = 0.35 if title_toks else 0.0
+        # G(d) in [0, 1]: Title-free embedding & shared-index alignment with already-read bridge docs
+        if bridge_query_sims is None and not bridge_doc_vecs:
+            raw_cap = 0.35
         else:
-            overlap = title_toks & bridge_terms
-            rarity_boost = sum(1.0 / (1.0 + entity_claim_counts.get(tok, 0)) for tok in overlap)
-            title_bridge = min(1.0, rarity_boost / 2.0)
+            lex_bridge = (
+                float(np.clip(bridge_query_sims[idx], 0.0, 1.0))
+                if bridge_query_sims is not None
+                else 0.0
+            )
             emb_bridge = (
                 max(0.0, *(float(np.dot(emb, bv)) for bv in bridge_doc_vecs))
                 if bridge_doc_vecs
                 else 0.0
             )
-            raw_cap = min(1.0, 0.70 * title_bridge + 0.30 * emb_bridge)
+            raw_cap = min(1.0, 0.65 * lex_bridge + 0.35 * emb_bridge)
         cap_gain = float(np.clip(raw_cap * trust_factor, 0.0, 1.0))
 
         # P(d) in [0, 1]: EMA of recent claim-discovery progress in d's embedding neighborhood
@@ -801,24 +939,11 @@ class ActiveCorpusExplorer:
             raw_prog = weighted_sum / weight_total if weight_total > 1e-12 else 0.5
         progress = float(np.clip(raw_prog * trust_factor, 0.0, 1.0))
 
-        # F(d) in [0, 1]: Similarity of d's embedding/title to unresolved H^1 contradiction witnesses
+        # F(d) in [0, 1]: Title-free shared-index & embedding proximity to unresolved H^1 witnesses
         falsification = 0.0
         if unresolved_witnesses:
             best_f = 0.0
-            for witness in unresolved_witnesses:
-                ent_tokens = {
-                    tok
-                    for tok in re.findall(r"[a-z0-9_]{3,}", witness.entity.lower())
-                    if tok not in _STOP_WORDS
-                }
-                pred_tokens = {
-                    tok
-                    for tok in re.findall(r"[a-z0-9_]{3,}", witness.predicate.lower())
-                    if tok not in _STOP_WORDS
-                }
-                ent_hit = bool(title_toks & ent_tokens)
-                pred_hit = bool(title_toks & pred_tokens)
-
+            for w_pos, witness in enumerate(unresolved_witnesses):
                 witness_sim = 0.0
                 for w_doc_id in witness.doc_ids:
                     if w_doc_id in self._index._id_to_idx:
@@ -827,16 +952,13 @@ class ActiveCorpusExplorer:
                             witness_sim,
                             max(0.0, float(np.dot(emb, self._embeddings[w_idx]))),
                         )
-
-                cand_f = 0.0
-                if ent_hit:
-                    cand_f += 0.40
-                if pred_hit:
-                    cand_f += 0.15
-                cand_f += 0.25 * witness_sim
-                if self._title_is_audit[idx] and (ent_hit or witness_sim > 0.25):
-                    cand_f += 0.20
-                best_f = max(best_f, min(1.0, cand_f))
+                q_sim = (
+                    float(np.clip(witness_query_sims[w_pos][idx], 0.0, 1.0))
+                    if w_pos < len(witness_query_sims)
+                    else 0.0
+                )
+                cand_f = min(1.0, 0.60 * q_sim + 0.40 * witness_sim)
+                best_f = max(best_f, cand_f)
             falsification = float(np.clip(best_f * trust_factor, 0.0, 1.0))
 
         score = cost_normalized_curiosity(
@@ -928,18 +1050,36 @@ class ActiveCorpusExplorer:
                     chosen_meta = {"tfidf_novelty": float(best_nov)}
             else:
                 unresolved = [w for w in witnesses if not w.resolved]
+                bridge_query_sims: np.ndarray | None = None
+                if bridge_terms:
+                    rare_terms = sorted(
+                        bridge_terms,
+                        key=lambda t: (entity_claim_counts.get(t, 0), t),
+                    )[:12]
+                    q_tfidf, _ = self._index.encode_query(" ".join(rare_terms))
+                    bridge_query_sims = np.asarray(
+                        self._index._tfidf_matrix.dot(q_tfidf.T).toarray()
+                    ).ravel()
+                witness_query_sims: list[np.ndarray] = []
+                for w in unresolved:
+                    wq_tfidf, _ = self._index.encode_query(f"{w.entity} {w.predicate}")
+                    w_sims = np.asarray(
+                        self._index._tfidf_matrix.dot(wq_tfidf.T).toarray()
+                    ).ravel()
+                    witness_query_sims.append(w_sims)
+
                 best_idx = affordable[0]
                 best_score = -1e18
                 for cand in affordable:
                     score, meta = self._score_candidate(
                         cand,
                         read_indices,
-                        entity_claim_counts,
-                        bridge_terms,
+                        bridge_query_sims,
                         bridge_doc_vecs,
                         lp_history,
                         repelled_vecs,
                         unresolved,
+                        witness_query_sims,
                     )
                     if score > best_score:
                         best_score = score

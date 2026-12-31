@@ -1,11 +1,12 @@
-"""Run the complete pre-registered 5-regime adversarial NLP curiosity & active-auditor benchmark.
+"""Run the pre-registered v0.2.0 5-regime adversarial NLP curiosity & active-auditor benchmark.
 
-Executes:
+Implements Claude Round-1 Action Plan P5 (held-out template-family split):
   1. 5 SymPy symbolic verification checks -> results/symbolic_verification.json
-  2. 5-regime x 9-method x N=30 paired-seed RAG benchmark (4 queries/seed = 5,400 episodes,
-     1,350 seed-level matched cells) -> results/runs.jsonl.gz + results/aggregated_summary.json
-  3. Active Corpus Explorer & Sheaf Contradiction Auditor benchmark (4 strategies x 30 seeds
-     under tight token budgets on contradiction + boilerplate corpora) -> results/auditor_benchmark.json
+  2. DEV template split (Family A, seeds 0..N-1) AND strictly disjoint HELDOUT template split
+     (Family B, seeds 1000..1000+N-1) across 5 regimes x 12 policies (9 core + 3 P6 controls/ablations)
+     -> results/runs_dev.jsonl.gz, results/runs_heldout.jsonl.gz, results/aggregated_summary.json
+  3. Active Corpus Explorer & Sheaf Contradiction Auditor on BOTH dev and heldout template splits
+     under a tight 45% corpus token budget -> results/auditor_benchmark.json
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import pathlib
 import subprocess
 import time
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from scipy import stats
@@ -43,8 +44,13 @@ def _git_provenance(repo_dir: pathlib.Path) -> dict[str, Any]:
         return {"git_sha": "unknown", "git_dirty": True}
 
 
-def run_auditor_benchmark(n_seeds: int = 30, budget_fraction: float = 0.45) -> dict[str, Any]:
-    """Compare ActiveCorpusExplorer strategies across matched seeds under tight ~45% corpus budgets (H1)."""
+def run_auditor_benchmark(
+    n_seeds: int = 30,
+    budget_fraction: float = 0.45,
+    template_split: Literal["dev", "heldout"] = "dev",
+    seed_offset: int = 0,
+) -> dict[str, Any]:
+    """Compare ActiveCorpusExplorer strategies across matched seeds under tight ~45% corpus budgets."""
     strategies = ("c_q_active", "sequential", "random", "longest_first", "shortest_first", "tfidf_novelty")
     regimes_audit = ("contradiction_audit", "boilerplate_noisy_tv")
     per_reg: dict[str, Any] = {}
@@ -52,10 +58,12 @@ def run_auditor_benchmark(n_seeds: int = 30, budget_fraction: float = 0.45) -> d
     for regime in regimes_audit:
         by_strat: dict[str, list[dict[str, Any]]] = {s: [] for s in strategies}
         budgets_used: list[int] = []
-        for seed in range(n_seeds):
-            docs, _ = generate_benchmark_instance(regime, seed=seed, n_queries=4)
+        for idx in range(n_seeds):
+            seed = seed_offset + idx
+            docs, _ = generate_benchmark_instance(
+                regime, seed=seed, n_queries=4, template_split=template_split
+            )
             corpus_tokens = sum(d.tokens for d in docs)
-            # Tight fractional reading budget so every strategy must genuinely prioritize!
             budget = max(120, round(corpus_tokens * budget_fraction))
             budgets_used.append(budget)
             for strat in strategies:
@@ -122,11 +130,25 @@ def run_auditor_benchmark(n_seeds: int = 30, budget_fraction: float = 0.45) -> d
             "strategies": strat_summary,
             "paired_wilcoxon_vs_c_q_active": contrasts,
         }
-    return {"budget_fraction": budget_fraction, "n_seeds": n_seeds, "regimes": per_reg}
+    return {
+        "template_split": template_split,
+        "seed_offset": seed_offset,
+        "budget_fraction": budget_fraction,
+        "n_seeds": n_seeds,
+        "regimes": per_reg,
+    }
+
+
+def _write_gz_records(path: pathlib.Path, records: list[dict[str, Any]]) -> tuple[int, str]:
+    with gzip.open(path, "wt", encoding="utf-8", compresslevel=9) as fh:
+        for rec in records:
+            compact = {k: v for k, v in rec.items() if k != "trace"}
+            fh.write(json.dumps(compact) + "\n")
+    return path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run full Epistemic Curiosity NLP benchmark.")
+    parser = argparse.ArgumentParser(description="Run v0.2.0 dev + heldout Epistemic Curiosity NLP benchmark.")
     parser.add_argument("--results-dir", type=pathlib.Path, default=pathlib.Path("results"))
     parser.add_argument("--seeds", type=int, default=30)
     parser.add_argument("--queries-per-seed", type=int, default=4)
@@ -149,62 +171,99 @@ def main() -> None:
         raise RuntimeError("One or more SymPy checks failed!")
     (args.results_dir / "symbolic_verification.json").write_text(json.dumps(sym_checks, indent=2), encoding="utf-8")
 
-    # 2. Full 5-regime x 9-method x N=30 RAG benchmark
+    # 2. Run BOTH dev (Family A, seeds 0..N-1) and heldout (Family B, seeds 1000..1000+N-1)
     t0 = time.perf_counter()
-    episodes = run_benchmark_suite(
-        regimes=REGIMES,
-        methods=METHODS,
-        n_seeds=args.seeds,
-        n_queries_per_seed=args.queries_per_seed,
-        max_steps=args.max_steps,
-        token_budget=args.budget,
-    )
-    rag_s = time.perf_counter() - t0
-    records = [asdict(ep) for ep in episodes]
+    split_summaries: dict[str, Any] = {}
+    archive_meta: dict[str, Any] = {}
 
-    # Write compressed JSONL archive + SHA-256
-    gz_path = args.results_dir / "runs.jsonl.gz"
-    with gzip.open(gz_path, "wt", encoding="utf-8", compresslevel=9) as fh:
-        for rec in records:
-            compact = {k: v for k, v in rec.items() if k != "trace"}
-            fh.write(json.dumps(compact) + "\n")
-    sha256_gz = hashlib.sha256(gz_path.read_bytes()).hexdigest()
+    for split_name, offset in (("dev", 0), ("heldout", 1000)):
+        t_s = time.perf_counter()
+        episodes = run_benchmark_suite(
+            regimes=REGIMES,
+            methods=METHODS,
+            n_seeds=args.seeds,
+            n_queries_per_seed=args.queries_per_seed,
+            max_steps=args.max_steps,
+            token_budget=args.budget,
+            template_split=split_name,  # type: ignore[arg-type]
+            seed_offset=offset,
+        )
+        dt_s = time.perf_counter() - t_s
+        records = [asdict(ep) for ep in episodes]
+        gz_path = args.results_dir / f"runs_{split_name}.jsonl.gz"
+        gz_bytes, sha = _write_gz_records(gz_path, records)
+        split_summaries[split_name] = summarize_benchmark(records)
+        archive_meta[split_name] = {
+            "archive_file": gz_path.name,
+            "archive_bytes": gz_bytes,
+            "sha256_gz": sha,
+            "episodes": len(records),
+            "seed_offset": offset,
+            "elapsed_s": round(dt_s, 2),
+        }
 
-    summary = summarize_benchmark(records)
-    summary["manifest"] = {
+    total_rag_s = time.perf_counter() - t0
+    # Top-level summary exposes heldout as primary + both dev & heldout explicitly side-by-side!
+    manifest = {
         "git": git_meta,
-        "seeds": args.seeds,
+        "seeds_per_split": args.seeds,
         "queries_per_seed": args.queries_per_seed,
-        "total_episodes": len(records),
+        "methods": list(METHODS),
+        "regimes": list(REGIMES),
+        "total_episodes": sum(v["episodes"] for v in archive_meta.values()),
         "max_steps": args.max_steps,
         "token_budget": args.budget,
-        "elapsed_s": round(rag_s, 2),
-        "archive_file": gz_path.name,
-        "archive_bytes": gz_path.stat().st_size,
-        "sha256_gz": sha256_gz,
+        "elapsed_s": round(total_rag_s, 2),
+        "splits": archive_meta,
+    }
+    summary = {
+        "manifest": manifest,
+        "dev": split_summaries["dev"],
+        "heldout": split_summaries["heldout"],
+        # Primary backward-compatible view points to the strictly held-out template split!
+        "by_regime_method": split_summaries["heldout"]["by_regime_method"],
+        "overall_by_method": split_summaries["heldout"]["overall_by_method"],
+        "contrasts_overall": split_summaries["heldout"]["contrasts_overall"],
+        "contrasts_by_regime": split_summaries["heldout"]["contrasts_by_regime"],
+        "ablation_contrasts_overall": split_summaries["heldout"].get("ablation_contrasts_overall", {}),
     }
     (args.results_dir / "aggregated_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    (args.results_dir / "manifest.json").write_text(json.dumps(summary["manifest"], indent=2), encoding="utf-8")
+    (args.results_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-    # 3. Active Corpus Explorer & Sheaf Auditor benchmark
+    # 3. Active Corpus Explorer & Sheaf Auditor on BOTH dev and heldout template splits
     t1 = time.perf_counter()
-    auditor_res = run_auditor_benchmark(n_seeds=args.seeds, budget_fraction=args.auditor_budget_fraction)
-    auditor_res["elapsed_s"] = round(time.perf_counter() - t1, 2)
-    auditor_res["git"] = git_meta
-    (args.results_dir / "auditor_benchmark.json").write_text(json.dumps(auditor_res, indent=2), encoding="utf-8")
+    auditor_dev = run_auditor_benchmark(
+        n_seeds=args.seeds, budget_fraction=args.auditor_budget_fraction, template_split="dev", seed_offset=0
+    )
+    auditor_held = run_auditor_benchmark(
+        n_seeds=args.seeds,
+        budget_fraction=args.auditor_budget_fraction,
+        template_split="heldout",
+        seed_offset=1000,
+    )
+    auditor_out = {
+        "git": git_meta,
+        "budget_fraction": args.auditor_budget_fraction,
+        "n_seeds": args.seeds,
+        "elapsed_s": round(time.perf_counter() - t1, 2),
+        "dev": auditor_dev,
+        "heldout": auditor_held,
+        "regimes": auditor_held["regimes"],
+    }
+    (args.results_dir / "auditor_benchmark.json").write_text(json.dumps(auditor_out, indent=2), encoding="utf-8")
 
-    print(f"\n=== BENCHMARK COMPLETE in {rag_s + auditor_res['elapsed_s']:.1f}s ===")
-    print(f"  Total RAG episodes: {len(records)} ({args.seeds} seeds x {len(REGIMES)} regimes x {len(METHODS)} methods x {args.queries_per_seed} queries)")
-    print(f"  Archive SHA-256:    {sha256_gz}")
-    for reg in REGIMES:
-        print(f"\n[{reg}]")
+    print(f"\n=== V0.2.0 BENCHMARK COMPLETE in {total_rag_s + auditor_out['elapsed_s']:.1f}s ===")
+    print(f"  Total RAG episodes: {manifest['total_episodes']} (dev + heldout template splits)")
+    for sp_name in ("dev", "heldout"):
+        print(f"\n================ {sp_name.upper()} SPLIT (5-Regime Macro) ================")
+        ov = split_summaries[sp_name]["overall_by_method"]
         for m in METHODS:
-            c = summary["by_regime_method"][reg][m]
+            c = ov[m]
             print(
                 f"  {m:28s} | cal_acc={100*c['calibrated_acc']['mean']:5.1f}% "
-                f"| EM={100*c['exact_match']['mean']:5.1f}% | F1={100*c['token_f1']['mean']:5.1f}% "
-                f"| dist={100*c['distractor_rate']['mean']:5.1f}% | contr={100*c['contradiction_recall']['mean']:5.1f}% "
-                f"| abs={100*c['abstention_rate']['mean']:5.1f}% | tok={c['total_tokens_read']['mean']:5.0f}"
+                f"| dist={100*c['distractor_rate']['mean']:5.1f}% "
+                f"| tok={c['total_tokens_read']['mean']:5.1f} "
+                f"| abs_auroc={c['abstention_auroc']:.3f}"
             )
 
 

@@ -249,3 +249,147 @@ def test_redteam_regressions_anti_peeking_fisher_active_and_collisions(
     )
     assert blocked is not None and blocked["error"]["code"] == -32602
 
+
+def test_title_does_not_reveal_kind() -> None:
+    """Claude Round-1 P1: Title-only classifier on held-out seeds must be at chance (<= maj + 0.05)."""
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import LogisticRegression
+
+    x_train, y_train, x_test, y_test = [], [], [], []
+    for reg in REGIMES:
+        for s in range(20):
+            docs, _ = generate_benchmark_instance(reg, seed=s, n_queries=2, template_split="dev")
+            for d in docs:
+                x_train.append(d.title)
+                y_train.append(d.kind)
+        for s in range(20, 30):
+            docs, _ = generate_benchmark_instance(reg, seed=s, n_queries=2, template_split="heldout")
+            for d in docs:
+                x_test.append(d.title)
+                y_test.append(d.kind)
+
+    vec = TfidfVectorizer(ngram_range=(1, 2))
+    xm_tr = vec.fit_transform(x_train)
+    xm_te = vec.transform(x_test)
+    clf = LogisticRegression(max_iter=500)
+    clf.fit(xm_tr, y_train)
+    acc = float(np.mean(clf.predict(xm_te) == np.array(y_test)))
+    _, counts = np.unique(y_test, return_counts=True)
+    maj = float(np.max(counts) / len(y_test))
+    assert acc <= maj + 0.05, f"Title leaked doc.kind: acc={acc:.3f} vs majority={maj:.3f}"
+
+
+def test_length_does_not_reveal_kind() -> None:
+    """Claude Round-1 P2: Token-length AUROC for boilerplate vs non-boilerplate must be <= 0.60."""
+    from epistemic_curiosity_nlp.analysis import compute_auroc
+
+    labels, lengths = [], []
+    for split in ("dev", "heldout"):
+        for s in range(15):
+            docs, _ = generate_benchmark_instance("boilerplate_noisy_tv", seed=s, n_queries=4, template_split=split)
+            for d in docs:
+                labels.append(1 if d.kind == "boilerplate" else 0)
+                lengths.append(float(d.tokens))
+    auroc = compute_auroc(labels, lengths)
+    assert 0.40 <= auroc <= 0.60, f"Length leaked boilerplate kind: AUROC={auroc:.3f}"
+
+
+def test_heldout_families_disjoint() -> None:
+    """Claude Round-1 P5: Dev and heldout paraphrase families must be strictly disjoint for every role."""
+    from epistemic_curiosity_nlp.benchmark import TEMPLATE_FAMILIES_DEV, TEMPLATE_FAMILIES_HELDOUT
+
+    assert set(TEMPLATE_FAMILIES_DEV.keys()) == set(TEMPLATE_FAMILIES_HELDOUT.keys())
+    for role in TEMPLATE_FAMILIES_DEV:
+        dev_set = set(TEMPLATE_FAMILIES_DEV[role])
+        held_set = set(TEMPLATE_FAMILIES_HELDOUT[role])
+        assert len(dev_set) >= 4 and len(held_set) >= 4, f"Role {role} needs >= 4 templates per split"
+        assert dev_set.isdisjoint(held_set), f"Overlap between dev & heldout templates for {role}!"
+
+
+def test_resolution_paraphrase_robustness() -> None:
+    """Claude Round-1 P3: Held-out resolution docs resolve conflicts via date recency without magic phrases."""
+    from epistemic_curiosity_nlp.auditor import _AUTHORITATIVE_RE
+
+    auditor = SheafConsistencyAuditor()
+    for split in ("dev", "heldout"):
+        docs, qs = generate_benchmark_instance("contradiction_audit", seed=3, n_queries=4, template_split=split)
+        by_id = {d.doc_id: d for d in docs}
+        res_docs = [d for d in docs if d.kind == "resolution"]
+        assert len(res_docs) >= 4
+        for rd in res_docs:
+            assert not _AUTHORITATIVE_RE.search(rd.title + " " + rd.text), f"Resolution leaked magic regex: {rd.text}"
+        for q in qs:
+            req_claims = [c for did in q.required_doc_ids for c in extract_claims(by_id[did])]
+            # Also include both conflicting docs from contradictory_pairs
+            for c1, c2 in q.contradictory_pairs:
+                req_claims.extend(extract_claims(by_id[c1]))
+                req_claims.extend(extract_claims(by_id[c2]))
+            witnesses = auditor.analyze(req_claims)
+            assert any(w.resolved for w in witnesses), f"Date-recency resolution failed on {split} {q.query_id}"
+
+
+def test_conflict_increases_uncertainty_and_epistemic_not_binary() -> None:
+    """Claude Round-1 P4/M1:
+    1. Two conflicting claims MUST produce strictly higher epistemic MI & total entropy than 1 claim.
+    2. Across benchmark runs, final_epistemic must take > 30 distinct continuous values (not a 2-state lookup).
+    """
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    d_hop1 = Document("doc_000", "Archive Record 000", "HeliosSys uses CoreUnit. Dated 2024-02-10.", 8)
+    d_c1 = Document("doc_001", "Technical Note 001", "CoreUnit reported latency of 42 ms. Dated 2024-03-14.", 10)
+    d_c2 = Document("doc_002", "Field Dossier 002", "CoreUnit reported latency of 118 ms. Dated 2024-04-20.", 10)
+    d_res = Document("doc_003", "System Brief 003", "CoreUnit measured latency of 68 ms. Dated 2025-02-18.", 10)
+
+    q_text = "What latency did the subsystem used by HeliosSys achieve?"
+    u_one = compute_belief_uncertainty_for_claims(
+        q_text, [d_hop1, d_c1], {"doc_000": 0.72, "doc_001": 0.68}
+    )
+    u_conflict = compute_belief_uncertainty_for_claims(
+        q_text, [d_hop1, d_c1, d_c2], {"doc_000": 0.72, "doc_001": 0.68, "doc_002": 0.66}
+    )
+    u_resolved = compute_belief_uncertainty_for_claims(
+        q_text, [d_hop1, d_c1, d_c2, d_res], {"doc_000": 0.72, "doc_001": 0.68, "doc_002": 0.66, "doc_003": 0.71}
+    )
+    assert u_conflict.epistemic > u_one.epistemic, f"Conflict must raise EU: {u_conflict.epistemic} <= {u_one.epistemic}"
+    assert u_conflict.total_entropy > u_one.total_entropy
+    assert u_resolved.epistemic < u_conflict.epistemic
+
+    episodes = run_benchmark_suite(
+        regimes=REGIMES,
+        methods=("logtoku_dirichlet_rag", "c_q_hybrid_curiosity"),
+        n_seeds=4,
+        n_queries_per_seed=4,
+        max_steps=5,
+        token_budget=1200,
+        template_split="heldout",
+    )
+    distinct_eu = {round(ep.final_epistemic, 4) for ep in episodes}
+    assert len(distinct_eu) > 30, f"final_epistemic looks discretized: only {len(distinct_eu)} distinct values!"
+
+
+def test_ablation_keys_and_gehc_nondegeneracy() -> None:
+    """Claude Round-1 P6/P7: Verify ablation table keys & gehc_nlp_belief_shift non-degeneracy on contradictions."""
+    from dataclasses import asdict
+
+    episodes = run_benchmark_suite(
+        regimes=("contradiction_audit",),
+        methods=(
+            "shortest_first_rag",
+            "committee_disagreement_rag",
+            "committee_plus_sheaf",
+            "gehc_nlp_belief_shift",
+            "c_q_no_cost",
+            "c_q_hybrid_curiosity",
+        ),
+        n_seeds=4,
+        n_queries_per_seed=4,
+        max_steps=5,
+        token_budget=1200,
+        template_split="heldout",
+    )
+    summary = summarize_benchmark([asdict(ep) for ep in episodes])
+    assert "ablation_contrasts_overall" in summary
+    gehc_acc = summary["by_regime_method"]["contradiction_audit"]["gehc_nlp_belief_shift"]["calibrated_acc"]["mean"]
+    assert gehc_acc > 0.0, f"gehc_nlp_belief_shift still degenerate at {gehc_acc} on contradiction_audit!"
+
+
