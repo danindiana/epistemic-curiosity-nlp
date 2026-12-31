@@ -389,7 +389,7 @@ def make_symbolic_geometry_diagram(out_path: pathlib.Path) -> None:
     _style_ax(ax)
     sigmas = np.linspace(0.25, 2.5, 80)
     fr_dists = [
-        np.sqrt(diagonal_gaussian_fisher_rao_sq(np.array([0.0]), np.array([s**2]), np.array([1.0]), np.array([s**2]), eps=0.0))
+        np.sqrt(diagonal_gaussian_fisher_rao_sq(np.array([0.0]), np.array([s**2]), np.array([1.0]), np.array([s**2]), eps=1e-9))
         for s in sigmas
     ]
     euc_dists = [1.0 for _ in sigmas]

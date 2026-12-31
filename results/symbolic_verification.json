@@ -1,0 +1,91 @@
+[
+  {
+    "name": "diagonal_gaussian_fisher_rao",
+    "passed": true,
+    "mechanism_id": "pgis:fisher_rao_diagonal_gaussian",
+    "summary": "Proved exact symmetry, zero self-distance, strict inverse-variance monotonicity directly on d/ds1[d_FR^2|_{s2=s1}] < 0, and local Taylor identity d_FR^2 / (2*D_KL) -> 1.",
+    "witness": {
+      "symmetry_diff": "0",
+      "self_distance": "0",
+      "exact_d_fr_sq_ds1": "-8*dmu_pos*acosh(dmu_pos**2/(4*s1**2) + 1)/(s1*sqrt(dmu_pos**2 + 8*s1**2))",
+      "du_ds1": "-dmu_pos**2/(2*s1**3)",
+      "df_du": "1/(sqrt(u)*sqrt(u + 2))",
+      "fr_second_order": "t**2*(a**2 + 2*b**2)/s1**2",
+      "two_kl_second_order": "t**2*(a**2 + 2*b**2)/s1**2",
+      "local_ratio": "1"
+    }
+  },
+  {
+    "name": "dirichlet_epistemic_aleatoric",
+    "passed": true,
+    "mechanism_id": "pgis:dirichlet_epistemic_aleatoric_decomposition",
+    "summary": "Proved I(Y; P | a, a) = log(2) - 1/2 > 0 at a=1, lim_{a->oo} I(Y; P) = 0 while lim_{a->oo} E[H(p)] = log(2) > 0, and verified asymmetric concentration witness.",
+    "witness": {
+      "aleatoric_at_1": "1/2",
+      "epistemic_at_1": "-1/2 + log(2)",
+      "epistemic_at_1_float": 0.193147,
+      "lim_aleatoric": "log(2)",
+      "lim_epistemic": "0",
+      "asym_1_3_epistemic": 0.104002,
+      "asym_100_300_epistemic": 0.001248,
+      "asym_100_300_aleatoric": 0.561087
+    }
+  },
+  {
+    "name": "cost_normalized_curiosity_policy",
+    "passed": true,
+    "mechanism_id": "pgis:epistemic_research_selection_policy_cq",
+    "summary": "Proved 0 <= C(q) <= (alpha+beta+gamma+delta)/epsilon for unit-bounded signals and K >= 0, with dC/dI > 0, dC/dF > 0, and dC/dK < 0.",
+    "witness": {
+      "upper_bound": "(alpha + beta + delta + gamma)/epsilon",
+      "upper_gap_numerator": "K*alpha + K*beta + K*delta + K*gamma + alpha*epsilon*u_I + beta*epsilon*u_G + delta*epsilon*u_F + epsilon*gamma*u_P",
+      "dC_dI": "alpha/(K + epsilon)",
+      "dC_dF": "delta/(K + epsilon)",
+      "dC_dK": "(-F*delta - G*beta - I*alpha - P*gamma)/(K + epsilon)**2"
+    }
+  },
+  {
+    "name": "sheaf_h1_contradiction_witness",
+    "passed": true,
+    "mechanism_id": "pgis:cellular_sheaf_h1_consistency",
+    "summary": "Proved 3-cycle cellular sheaf H^1 obstruction (lam_min > 0 on twisted Laplacian) and verified SheafConsistencyAuditor().coboundary_energy returns 0.0 on unit-equivalent consistent claims and > 0.0 on 2-doc and 3-doc contradictions.",
+    "witness": {
+      "consistent_ker_dim": 1,
+      "consistent_laplacian_eigs": [
+        "0",
+        "3"
+      ],
+      "twisted_ker_dim": 0,
+      "twisted_laplacian_eigs": [
+        "1",
+        "4"
+      ],
+      "twisted_min_unit_energy": "1",
+      "twisted_min_pinned_x0_1_energy": "4/3",
+      "twisted_optimal_x1_x2": {
+        "x1": "1/3",
+        "x2": "-1/3"
+      },
+      "auditor_consistent_energy": 0.0,
+      "auditor_2doc_contradiction_energy": 0.326531,
+      "auditor_3doc_contradiction_energy": 1.165764,
+      "auditor_3doc_laplacian_lam_min": 1.0
+    }
+  },
+  {
+    "name": "simplex_fisher_rao_and_triangle",
+    "passed": true,
+    "mechanism_id": "pgis:simplex_fisher_rao_geodesic",
+    "summary": "Proved 4*asin(0.5*sqrt(2 - 2*bc)) == 2*acos(bc) for all bc in (0, 1) (valid for arbitrary dimension K on S_+^{K-1}) and exhibited a 3-category KL triangle-inequality witness.",
+    "witness": {
+      "half_angle_chord_diff": "0",
+      "cos_2asin_minus_bc": "0",
+      "kl_PR": 1.455609,
+      "kl_PQ_plus_QR": 0.762462,
+      "kl_violation_margin": 0.693147,
+      "fr_PR": 1.684769,
+      "fr_PQ_plus_QR": 1.737752,
+      "fr_slack_margin": 0.052983
+    }
+  }
+]

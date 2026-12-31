@@ -1,0 +1,957 @@
+{
+  "budget_fraction": 0.45,
+  "n_seeds": 30,
+  "regimes": {
+    "contradiction_audit": {
+      "mean_budget_tokens": 594.2333333333333,
+      "strategies": {
+        "c_q_active": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 15.0,
+            "ci_low": 15.0,
+            "ci_high": 15.0,
+            "mean": 15.0,
+            "std": 0.0,
+            "median": 15.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 567.9375,
+            "ci_low": 566.5,
+            "ci_high": 569.75,
+            "mean": 568.6333333333333,
+            "std": 4.78130939599498,
+            "median": 567.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 16.75,
+            "ci_low": 16.4375,
+            "ci_high": 17.0,
+            "mean": 16.766666666666666,
+            "std": 0.6789105539243627,
+            "median": 17.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 11.4375,
+            "ci_low": 10.875,
+            "ci_high": 11.875,
+            "mean": 11.5,
+            "std": 1.45625878715715,
+            "median": 11.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 4.0,
+            "ci_low": 3.8125,
+            "ci_high": 4.0,
+            "mean": 3.8333333333333335,
+            "std": 0.3790490217894517,
+            "median": 4.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 4.0,
+            "ci_low": 3.8125,
+            "ci_high": 4.0,
+            "mean": 3.8333333333333335,
+            "std": 0.3790490217894517,
+            "median": 4.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          }
+        },
+        "sequential": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 15.0,
+            "ci_low": 15.0,
+            "ci_high": 15.0,
+            "mean": 14.966666666666667,
+            "std": 0.18257418583505533,
+            "median": 15.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 581.25,
+            "ci_low": 577.6859375,
+            "ci_high": 584.75,
+            "mean": 580.8,
+            "std": 8.707507660356804,
+            "median": 583.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 17.75,
+            "ci_low": 17.25,
+            "ci_high": 18.3125,
+            "mean": 17.766666666666666,
+            "std": 1.0400044208570938,
+            "median": 18.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 16.3125,
+            "ci_low": 15.75,
+            "ci_high": 16.8125,
+            "mean": 16.133333333333333,
+            "std": 1.8332810859848758,
+            "median": 16.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 1.1875,
+            "ci_low": 1.0,
+            "ci_high": 1.5,
+            "mean": 1.3333333333333333,
+            "std": 0.8840866447369844,
+            "median": 1.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.8125,
+            "ci_low": 0.5,
+            "ci_high": 1.1875,
+            "mean": 0.9666666666666667,
+            "std": 0.9278574999588488,
+            "median": 1.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          }
+        },
+        "random": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 15.0,
+            "ci_low": 15.0,
+            "ci_high": 15.0,
+            "mean": 14.966666666666667,
+            "std": 0.18257418583505533,
+            "median": 15.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 579.75,
+            "ci_low": 576.3109375,
+            "ci_high": 583.1875,
+            "mean": 579.1666666666666,
+            "std": 7.817237069598112,
+            "median": 579.5,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 17.6875,
+            "ci_low": 17.125,
+            "ci_high": 18.1875,
+            "mean": 17.666666666666668,
+            "std": 1.3217891045025332,
+            "median": 18.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 15.75,
+            "ci_low": 14.8125,
+            "ci_high": 16.6875,
+            "mean": 15.8,
+            "std": 2.0744754218505626,
+            "median": 16.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 1.5,
+            "ci_low": 1.1875,
+            "ci_high": 2.0625,
+            "mean": 1.6,
+            "std": 1.0034423509719619,
+            "median": 1.5,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 1.1875,
+            "ci_low": 0.75,
+            "ci_high": 1.5,
+            "mean": 1.2333333333333334,
+            "std": 0.9714309861845772,
+            "median": 1.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          }
+        },
+        "longest_first": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 14.0,
+            "ci_low": 14.0,
+            "ci_high": 14.0,
+            "mean": 14.0,
+            "std": 0.0,
+            "median": 14.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 580.625,
+            "ci_low": 579.4359375,
+            "ci_high": 582.125,
+            "mean": 581.0666666666667,
+            "std": 3.5421923206937267,
+            "median": 580.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 14.4375,
+            "ci_low": 14.125,
+            "ci_high": 14.75,
+            "mean": 14.566666666666666,
+            "std": 0.6789105539243628,
+            "median": 14.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 11.125,
+            "ci_low": 10.5,
+            "ci_high": 11.6875,
+            "mean": 11.166666666666666,
+            "std": 1.0854312136382618,
+            "median": 11.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 3.3125,
+            "ci_low": 3.0,
+            "ci_high": 3.625,
+            "mean": 3.4,
+            "std": 0.49827287912243984,
+            "median": 3.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          }
+        },
+        "shortest_first": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 16.0,
+            "ci_low": 16.0,
+            "ci_high": 16.0,
+            "mean": 16.0,
+            "std": 0.0,
+            "median": 16.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 583.6875,
+            "ci_low": 582.8125,
+            "ci_high": 584.5,
+            "mean": 583.6333333333333,
+            "std": 2.1412747304501516,
+            "median": 584.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 19.0,
+            "ci_low": 18.6875,
+            "ci_high": 19.125,
+            "mean": 18.933333333333334,
+            "std": 0.6396838299494921,
+            "median": 19.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 18.9375,
+            "ci_low": 18.625,
+            "ci_high": 19.0,
+            "mean": 18.833333333333332,
+            "std": 0.6989318615762461,
+            "median": 19.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.1,
+            "std": 0.30512857662936466,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.1,
+            "std": 0.30512857662936466,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          }
+        },
+        "tfidf_novelty": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 15.0,
+            "ci_low": 15.0,
+            "ci_high": 15.0,
+            "mean": 15.0,
+            "std": 0.0,
+            "median": 15.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 574.75,
+            "ci_low": 573.25,
+            "ci_high": 576.125,
+            "mean": 574.3,
+            "std": 3.966671496181741,
+            "median": 575.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 17.0,
+            "ci_low": 16.875,
+            "ci_high": 17.1875,
+            "mean": 17.033333333333335,
+            "std": 0.6149478998583782,
+            "median": 17.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 13.5625,
+            "ci_low": 13.1875,
+            "ci_high": 13.9375,
+            "mean": 13.6,
+            "std": 1.132589343358684,
+            "median": 14.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 2.5625,
+            "ci_low": 2.2484375000000028,
+            "ci_high": 3.0,
+            "mean": 2.7333333333333334,
+            "std": 0.784915252764901,
+            "median": 3.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 2.5625,
+            "ci_low": 2.2484375000000028,
+            "ci_high": 3.0,
+            "mean": 2.7333333333333334,
+            "std": 0.784915252764901,
+            "median": 3.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          }
+        }
+      },
+      "paired_wilcoxon_vs_c_q_active": [
+        {
+          "baseline": "sequential",
+          "metric": "contradictions_resolved",
+          "active_mean": 3.8333333333333335,
+          "baseline_mean": 0.9666666666666667,
+          "p_raw": 1.2490318300132333e-06,
+          "noise_active_mean": 0.0,
+          "noise_baseline_mean": 0.0,
+          "noise_p_raw": 1.0,
+          "p_holm": 3.7470954900397e-06,
+          "p_bh_fdr": 1.7222512560172668e-06,
+          "noise_p_holm": 1.0,
+          "noise_p_bh_fdr": 1.0
+        },
+        {
+          "baseline": "random",
+          "metric": "contradictions_resolved",
+          "active_mean": 3.8333333333333335,
+          "baseline_mean": 1.2333333333333334,
+          "p_raw": 1.3778010048138134e-06,
+          "noise_active_mean": 0.0,
+          "noise_baseline_mean": 0.0,
+          "noise_p_raw": 1.0,
+          "p_holm": 3.7470954900397e-06,
+          "p_bh_fdr": 1.7222512560172668e-06,
+          "noise_p_holm": 1.0,
+          "noise_p_bh_fdr": 1.0
+        },
+        {
+          "baseline": "longest_first",
+          "metric": "contradictions_resolved",
+          "active_mean": 3.8333333333333335,
+          "baseline_mean": 0.0,
+          "p_raw": 2.5720896368362733e-07,
+          "noise_active_mean": 0.0,
+          "noise_baseline_mean": 0.0,
+          "noise_p_raw": 1.0,
+          "p_holm": 1.2860448184181368e-06,
+          "p_bh_fdr": 1.016281606968204e-06,
+          "noise_p_holm": 1.0,
+          "noise_p_bh_fdr": 1.0
+        },
+        {
+          "baseline": "shortest_first",
+          "metric": "contradictions_resolved",
+          "active_mean": 3.8333333333333335,
+          "baseline_mean": 0.1,
+          "p_raw": 4.065126427872816e-07,
+          "noise_active_mean": 0.0,
+          "noise_baseline_mean": 0.0,
+          "noise_p_raw": 1.0,
+          "p_holm": 1.6260505711491264e-06,
+          "p_bh_fdr": 1.016281606968204e-06,
+          "noise_p_holm": 1.0,
+          "noise_p_bh_fdr": 1.0
+        },
+        {
+          "baseline": "tfidf_novelty",
+          "metric": "contradictions_resolved",
+          "active_mean": 3.8333333333333335,
+          "baseline_mean": 2.7333333333333334,
+          "p_raw": 1.478656913105874e-05,
+          "noise_active_mean": 0.0,
+          "noise_baseline_mean": 0.0,
+          "noise_p_raw": 1.0,
+          "p_holm": 1.478656913105874e-05,
+          "p_bh_fdr": 1.478656913105874e-05,
+          "noise_p_holm": 1.0,
+          "noise_p_bh_fdr": 1.0
+        }
+      ]
+    },
+    "boilerplate_noisy_tv": {
+      "mean_budget_tokens": 982.4333333333333,
+      "strategies": {
+        "c_q_active": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 24.0,
+            "ci_low": 24.0,
+            "ci_high": 24.0,
+            "mean": 24.0,
+            "std": 0.0,
+            "median": 24.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 967.9375,
+            "ci_low": 966.8125,
+            "ci_high": 969.4375,
+            "mean": 968.1333333333333,
+            "std": 3.7575976673780627,
+            "median": 968.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 23.75,
+            "ci_low": 23.4375,
+            "ci_high": 24.0,
+            "mean": 23.6,
+            "std": 0.6746646676632054,
+            "median": 24.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 23.75,
+            "ci_low": 23.4375,
+            "ci_high": 24.0,
+            "mean": 23.6,
+            "std": 0.6746646676632054,
+            "median": 24.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.16666666666666666,
+            "ci_low": 0.16666666666666666,
+            "ci_high": 0.16666666666666666,
+            "mean": 0.1666666666666667,
+            "std": 0.0,
+            "median": 0.16666666666666666,
+            "n": 30.0
+          }
+        },
+        "sequential": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 22.0,
+            "ci_low": 21.6875,
+            "ci_high": 22.0625,
+            "mean": 21.9,
+            "std": 0.7588557629520364,
+            "median": 22.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 967.75,
+            "ci_low": 962.5625,
+            "ci_high": 972.3125,
+            "mean": 966.9,
+            "std": 10.246445977626282,
+            "median": 970.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 16.4375,
+            "ci_low": 15.375,
+            "ci_high": 17.5,
+            "mean": 16.6,
+            "std": 3.0467619895045392,
+            "median": 17.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 16.4375,
+            "ci_low": 15.375,
+            "ci_high": 17.5,
+            "mean": 16.6,
+            "std": 3.0467619895045392,
+            "median": 17.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.3835227272727273,
+            "ci_low": 0.3570899209486166,
+            "ci_high": 0.4113906926406926,
+            "mean": 0.3815910659388919,
+            "std": 0.08388190765637242,
+            "median": 0.36363636363636365,
+            "n": 30.0
+          }
+        },
+        "random": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 22.0,
+            "ci_low": 21.9375,
+            "ci_high": 22.0625,
+            "mean": 22.0,
+            "std": 0.5252257314388902,
+            "median": 22.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 967.8125,
+            "ci_low": 962.875,
+            "ci_high": 972.5625,
+            "mean": 967.5333333333333,
+            "std": 10.663289695325584,
+            "median": 967.5,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 16.3125,
+            "ci_low": 15.5625,
+            "ci_high": 17.0,
+            "mean": 16.366666666666667,
+            "std": 2.645534081185242,
+            "median": 16.5,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 16.3125,
+            "ci_low": 15.5625,
+            "ci_high": 17.0,
+            "mean": 16.366666666666667,
+            "std": 2.645534081185242,
+            "median": 16.5,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.3806818181818182,
+            "ci_low": 0.3522727272727273,
+            "ci_high": 0.40625,
+            "mean": 0.37720057720057715,
+            "std": 0.07252444660314303,
+            "median": 0.36363636363636365,
+            "n": 30.0
+          }
+        },
+        "longest_first": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 18.0,
+            "ci_low": 18.0,
+            "ci_high": 18.0,
+            "mean": 18.0,
+            "std": 0.0,
+            "median": 18.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 973.0,
+            "ci_low": 973.0,
+            "ci_high": 973.0,
+            "mean": 973.0,
+            "std": 0.0,
+            "median": 973.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 1.0,
+            "ci_low": 1.0,
+            "ci_high": 1.0,
+            "mean": 1.0,
+            "std": 0.0,
+            "median": 1.0,
+            "n": 30.0
+          }
+        },
+        "shortest_first": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 26.0,
+            "ci_low": 26.0,
+            "ci_high": 26.0,
+            "mean": 26.0,
+            "std": 0.0,
+            "median": 26.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 978.25,
+            "ci_low": 977.375,
+            "ci_high": 979.5,
+            "mean": 978.4,
+            "std": 2.799014604931651,
+            "median": 978.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 32.0,
+            "ci_low": 32.0,
+            "ci_high": 32.0,
+            "mean": 32.0,
+            "std": 0.0,
+            "median": 32.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 32.0,
+            "ci_low": 32.0,
+            "ci_high": 32.0,
+            "mean": 32.0,
+            "std": 0.0,
+            "median": 32.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          }
+        },
+        "tfidf_novelty": {
+          "n_seeds": 30,
+          "docs_read": {
+            "iqm": 21.0,
+            "ci_low": 21.0,
+            "ci_high": 21.125,
+            "mean": 21.133333333333333,
+            "std": 0.4341724854553048,
+            "median": 21.0,
+            "n": 30.0
+          },
+          "tokens_spent": {
+            "iqm": 973.625,
+            "ci_low": 967.2484375,
+            "ci_high": 978.0,
+            "mean": 971.0,
+            "std": 11.447029429446781,
+            "median": 976.0,
+            "n": 30.0
+          },
+          "unique_claims": {
+            "iqm": 11.875,
+            "ci_low": 11.125,
+            "ci_high": 12.6875,
+            "mean": 11.833333333333334,
+            "std": 2.0858031337217997,
+            "median": 12.0,
+            "n": 30.0
+          },
+          "unique_entities": {
+            "iqm": 11.875,
+            "ci_low": 11.125,
+            "ci_high": 12.6875,
+            "mean": 11.833333333333334,
+            "std": 2.0858031337217997,
+            "median": 12.0,
+            "n": 30.0
+          },
+          "contradictions_found": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "contradictions_resolved": {
+            "iqm": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "mean": 0.0,
+            "std": 0.0,
+            "median": 0.0,
+            "n": 30.0
+          },
+          "noise_docs_read_ratio": {
+            "iqm": 0.5029761904761905,
+            "ci_low": 0.4725378787878788,
+            "ci_high": 0.5267857142857143,
+            "mean": 0.5009595959595959,
+            "std": 0.06261026428811738,
+            "median": 0.5238095238095238,
+            "n": 30.0
+          }
+        }
+      },
+      "paired_wilcoxon_vs_c_q_active": [
+        {
+          "baseline": "sequential",
+          "metric": "unique_claims",
+          "active_mean": 23.6,
+          "baseline_mean": 16.6,
+          "p_raw": 2.0298248773090996e-06,
+          "noise_active_mean": 0.1666666666666667,
+          "noise_baseline_mean": 0.3815910659388919,
+          "noise_p_raw": 2.2397085595752478e-06,
+          "p_holm": 4.5554683098485855e-06,
+          "p_bh_fdr": 2.0298248773090996e-06,
+          "noise_p_holm": 4.488505074514683e-06,
+          "noise_p_bh_fdr": 2.2397085595752478e-06
+        },
+        {
+          "baseline": "random",
+          "metric": "unique_claims",
+          "active_mean": 23.6,
+          "baseline_mean": 16.366666666666667,
+          "p_raw": 1.5559779920909957e-06,
+          "noise_active_mean": 0.1666666666666667,
+          "noise_baseline_mean": 0.37720057720057715,
+          "noise_p_raw": 1.5401000787993816e-06,
+          "p_holm": 4.5554683098485855e-06,
+          "p_bh_fdr": 1.9449724901137446e-06,
+          "noise_p_holm": 4.488505074514683e-06,
+          "noise_p_bh_fdr": 1.925125098499227e-06
+        },
+        {
+          "baseline": "longest_first",
+          "metric": "unique_claims",
+          "active_mean": 23.6,
+          "baseline_mean": 0.0,
+          "p_raw": 8.383415428381689e-07,
+          "noise_active_mean": 0.1666666666666667,
+          "noise_baseline_mean": 1.0,
+          "noise_p_raw": 4.320463057827488e-08,
+          "p_holm": 4.191707714190844e-06,
+          "p_bh_fdr": 1.9449724901137446e-06,
+          "noise_p_holm": 2.160231528913744e-07,
+          "noise_p_bh_fdr": 1.080115764456872e-07
+        },
+        {
+          "baseline": "shortest_first",
+          "metric": "unique_claims",
+          "active_mean": 23.6,
+          "baseline_mean": 32.0,
+          "p_raw": 8.383415428381689e-07,
+          "noise_active_mean": 0.1666666666666667,
+          "noise_baseline_mean": 0.0,
+          "noise_p_raw": 4.320463057827488e-08,
+          "p_holm": 4.191707714190844e-06,
+          "p_bh_fdr": 1.9449724901137446e-06,
+          "noise_p_holm": 2.160231528913744e-07,
+          "noise_p_bh_fdr": 1.080115764456872e-07
+        },
+        {
+          "baseline": "tfidf_novelty",
+          "metric": "unique_claims",
+          "active_mean": 23.6,
+          "baseline_mean": 11.833333333333334,
+          "p_raw": 1.518489436616195e-06,
+          "noise_active_mean": 0.1666666666666667,
+          "noise_baseline_mean": 0.5009595959595959,
+          "noise_p_raw": 1.4961683581715612e-06,
+          "p_holm": 4.5554683098485855e-06,
+          "p_bh_fdr": 1.9449724901137446e-06,
+          "noise_p_holm": 4.488505074514683e-06,
+          "noise_p_bh_fdr": 1.925125098499227e-06
+        }
+      ]
+    }
+  },
+  "elapsed_s": 24.85,
+  "git": {
+    "git_sha": "23bccab354431e8051eec368ec3687594185071e",
+    "git_dirty": false
+  }
+}

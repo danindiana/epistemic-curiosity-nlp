@@ -1,0 +1,15 @@
+{
+  "git": {
+    "git_sha": "23bccab354431e8051eec368ec3687594185071e",
+    "git_dirty": false
+  },
+  "seeds": 30,
+  "queries_per_seed": 4,
+  "total_episodes": 5400,
+  "max_steps": 5,
+  "token_budget": 1200,
+  "elapsed_s": 38.34,
+  "archive_file": "runs.jsonl.gz",
+  "archive_bytes": 68681,
+  "sha256_gz": "b19287507d8a6660fd73ad9716054d632076e8a9a15492a629205f88e70b5fdf"
+}
