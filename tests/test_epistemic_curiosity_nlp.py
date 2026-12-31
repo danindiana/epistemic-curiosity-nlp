@@ -1,0 +1,199 @@
+"""Comprehensive unit, anti-leakage, mathematical, CLI, and MCP tests for epistemic-curiosity-nlp."""
+
+from __future__ import annotations
+
+import json
+import math
+import pathlib
+
+import numpy as np
+import pytest
+
+from epistemic_curiosity_nlp.analysis import adjust_pvalues, iqm_bootstrap, summarize_benchmark, wilson_ci
+from epistemic_curiosity_nlp.auditor import (
+    ActiveCorpusExplorer,
+    SheafConsistencyAuditor,
+    extract_claims,
+    load_documents_from_paths,
+)
+from epistemic_curiosity_nlp.benchmark import METHODS, REGIMES, generate_benchmark_instance
+from epistemic_curiosity_nlp.cli import main as cli_main
+from epistemic_curiosity_nlp.mcp_server import handle_jsonrpc_message
+from epistemic_curiosity_nlp.rag_agent import run_benchmark_suite, run_rag_episode
+from epistemic_curiosity_nlp.retrieval import HybridFisherRaoIndex, document_noise_score
+from epistemic_curiosity_nlp.symbolic_verify import run_all_symbolic_checks
+from epistemic_curiosity_nlp.types import ClaimTriple, Document
+from epistemic_curiosity_nlp.uncertainty import (
+    committee_js_disagreement,
+    cost_normalized_curiosity,
+    diagonal_gaussian_fisher_rao_sq,
+    dirichlet_decomposition,
+    simplex_fisher_rao,
+)
+
+
+def test_all_five_symbolic_checks_pass() -> None:
+    results = run_all_symbolic_checks()
+    assert len(results) == 5
+    for r in results:
+        assert r.passed, f"Symbolic check failed: {r.name}: {r.summary}"
+
+
+def test_dirichlet_epistemic_vanishes_while_aleatoric_persists() -> None:
+    tot_low, _ale_low, epi_low = dirichlet_decomposition(np.array([1.0, 1.0, 1.0]))
+    tot_hi, ale_hi, epi_hi = dirichlet_decomposition(np.array([1000.0, 1000.0, 1000.0]))
+    assert math.isclose(tot_low, math.log(3.0), rel_tol=1e-6)
+    assert math.isclose(tot_hi, math.log(3.0), rel_tol=1e-6)
+    assert epi_low > 0.25
+    assert epi_hi < 0.002
+    assert ale_hi > 1.09  # persists near ln(3) = 1.0986!
+
+
+def test_fisher_rao_and_cost_normalized_policy_axioms() -> None:
+    p = np.array([0.7, 0.2, 0.1])
+    q = np.array([0.1, 0.3, 0.6])
+    r = np.array([0.2, 0.5, 0.3])
+    assert math.isclose(simplex_fisher_rao(p, p), 0.0, abs_tol=1e-12)
+    assert math.isclose(simplex_fisher_rao(p, q), simplex_fisher_rao(q, p), rel_tol=1e-12)
+    assert simplex_fisher_rao(p, q) <= simplex_fisher_rao(p, r) + simplex_fisher_rao(r, q) + 1e-12
+
+    mu1, mu2 = np.array([0.0, 1.0]), np.array([1.0, 2.0])
+    v_small = np.array([0.1, 0.1])
+    v_large = np.array([4.0, 4.0])
+    d_small = diagonal_gaussian_fisher_rao_sq(mu1, v_small, mu2, v_small)
+    d_large = diagonal_gaussian_fisher_rao_sq(mu1, v_large, mu2, v_large)
+    assert d_small > d_large > 0.0
+    assert math.isclose(diagonal_gaussian_fisher_rao_sq(mu1, v_small, mu1, v_small), 0.0, abs_tol=1e-12)
+
+    js_same = committee_js_disagreement([p, p, p])
+    js_diff = committee_js_disagreement([p, q, r])
+    assert math.isclose(js_same, 0.0, abs_tol=1e-12)
+    assert js_diff > 0.05
+
+    c_hi = cost_normalized_curiosity(0.8, 0.4, 0.2, 0.9, cost=1.0)
+    c_lo = cost_normalized_curiosity(0.8, 0.4, 0.2, 0.9, cost=5.0)
+    assert c_hi > c_lo > 0.0
+
+
+def test_sheaf_contradiction_detection_and_resolution() -> None:
+    d1 = Document("doc_a", "Report A", "Helios Protocol reported latency of 42 ms in testing.", 10)
+    d2 = Document("doc_b", "Report B", "Helios Protocol reported latency of 118 ms in testing.", 10)
+    d3 = Document(
+        "doc_c",
+        "Official Erratum",
+        "Official erratum: Helios Protocol verified latency of 68 ms, superseding prior estimates.",
+        13,
+    )
+    claims_conflict = extract_claims(d1) + extract_claims(d2)
+    auditor = SheafConsistencyAuditor()
+    assert auditor.coboundary_energy(claims_conflict) > 0.0
+    witnesses = auditor.analyze(claims_conflict)
+    assert len(witnesses) >= 1
+    assert not witnesses[0].resolved
+
+    claims_resolved = claims_conflict + extract_claims(d3)
+    witnesses_res = auditor.analyze(claims_resolved)
+    assert any(w.resolved and w.resolution_doc_id == "doc_c" for w in witnesses_res)
+    resolved_map = auditor.resolve_claims(claims_resolved)
+    assert any("68" in c.value for c in resolved_map.values())
+
+
+def test_hybrid_index_and_noise_estimator() -> None:
+    docs, queries = generate_benchmark_instance("boilerplate_noisy_tv", seed=0, n_queries=2)
+    idx = HybridFisherRaoIndex(docs, seed=0)
+    q = queries[0].question
+    h_cos = idx.search_cosine(q, top_k=5)
+    h_lex = idx.search_lexical(q, top_k=5)
+    h_fr = idx.search_fisher_rao(q, top_k=5)
+    h_com, dis = idx.search_committee(q, top_k=5)
+    assert len(h_cos) == 5 and len(h_lex) == 5 and len(h_fr) == 5 and len(h_com) == 5
+    assert len(dis) >= 5
+    # Boilerplate docs should score higher on text-only noise score than clean evidence docs
+    ev_scores = [document_noise_score(d.text) for d in docs if d.kind == "evidence"]
+    bp_scores = [document_noise_score(d.text) for d in docs if d.kind == "boilerplate"]
+    assert float(np.mean(bp_scores)) > float(np.mean(ev_scores))
+
+
+@pytest.mark.parametrize("regime", REGIMES)
+def test_benchmark_opaque_ids_and_zero_leakage(regime: str) -> None:
+    docs, queries = generate_benchmark_instance(regime, seed=7, n_queries=3)  # type: ignore[arg-type]
+    assert len(docs) >= 20
+    assert len(queries) == 3
+    # Opaque IDs: doc_000 .. doc_{N-1}, never embedding kind strings!
+    for d in docs:
+        assert d.doc_id.startswith("doc_")
+        for forbidden in ("evidence", "boilerplate", "decoy", "contradiction", "resolution"):
+            assert forbidden not in d.doc_id
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_all_nine_rag_methods_run_cleanly(method: str) -> None:
+    docs, queries = generate_benchmark_instance("contradiction_audit", seed=1, n_queries=2)
+    res = run_rag_episode(method=method, docs=docs, query=queries[0], seed=1, max_steps=4, token_budget=900)
+    assert res.method == method
+    assert res.num_search_steps >= 1
+    assert res.total_tokens_read > 0
+    assert 0.0 <= res.distractor_rate <= 1.0
+    assert 0.0 <= res.token_f1 <= 1.0
+
+
+def test_active_corpus_explorer_and_file_loader(tmp_path: pathlib.Path) -> None:
+    f1 = tmp_path / "alpha.md"
+    f2 = tmp_path / "beta.md"
+    f1.write_text("Orion Engine reported throughput of 2400 ops in baseline benchmarks.\n", encoding="utf-8")
+    f2.write_text("Orion Engine reported throughput of 9100 ops in external audit.\n", encoding="utf-8")
+    loaded = load_documents_from_paths([tmp_path])
+    assert len(loaded) == 2
+    exp = ActiveCorpusExplorer(loaded, seed=0)
+    rep = exp.explore(token_budget=500, strategy="c_q_active")
+    assert rep["docs_read"] == 2
+    assert rep["contradictions_found"] >= 1
+
+
+def test_analysis_pipeline_and_stats() -> None:
+    episodes = run_benchmark_suite(
+        regimes=("clean_multihop", "unanswerable_boundary"),
+        methods=("fixed_topk_cosine", "c_q_hybrid_curiosity"),
+        n_seeds=3,
+        n_queries_per_seed=2,
+        max_steps=4,
+        token_budget=900,
+    )
+    from dataclasses import asdict
+
+    summary = summarize_benchmark([asdict(e) for e in episodes])
+    assert "by_regime_method" in summary and "contrasts_overall" in summary
+    ci_lo, ci_hi = wilson_ci(8, 10)
+    assert 0.4 < ci_lo < 0.8 < ci_hi < 1.0
+    iq = iqm_bootstrap([0.1, 0.5, 0.6, 0.9])
+    assert math.isclose(iq["iqm"], 0.55, rel_tol=1e-6)
+    adj = adjust_pvalues([0.01, 0.04, 0.20])
+    holm, bh = adj["holm"], adj["bh_fdr"]
+    assert holm[0] <= holm[1] <= holm[2] and bh[0] <= bh[1] <= bh[2]
+
+
+def test_cli_and_mcp_server(tmp_path: pathlib.Path) -> None:
+    assert cli_main(["verify"]) == 0
+    doc_file = tmp_path / "note.md"
+    doc_file.write_text(
+        "Atlas System uses Beacon Core.\nBeacon Core reported accuracy of 94.5%.\n",
+        encoding="utf-8",
+    )
+    assert cli_main(["audit", str(doc_file), "--budget", "300", "--json"]) == 0
+    assert cli_main(["query", "What accuracy did Atlas System achieve?", "--corpus", str(doc_file), "--json"]) == 0
+
+    init_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert init_resp is not None and init_resp["result"]["serverInfo"]["name"] == "epistemic-curiosity-nlp"
+
+    list_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    assert list_resp is not None and len(list_resp["result"]["tools"]) == 5
+
+    ver_resp = handle_jsonrpc_message(
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ecnlp_verify_math", "arguments": {}}}
+    )
+    assert ver_resp is not None and not ver_resp["result"]["isError"]
+    payload = json.loads(ver_resp["result"]["content"][0]["text"])
+    assert payload["all_passed"] is True
+
+    # Ensure ClaimTriple import exercised
+    assert ClaimTriple("a", "b", "c", 1.0, "d", "s").polarity == 1.0

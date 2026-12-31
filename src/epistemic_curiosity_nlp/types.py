@@ -1,0 +1,141 @@
+"""Core typed data structures shared across retrieval, uncertainty, auditing, and RAG benchmarks."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+RegimeName = Literal[
+    "clean_multihop",
+    "boilerplate_noisy_tv",
+    "lexical_decoy_trap",
+    "contradiction_audit",
+    "unanswerable_boundary",
+]
+
+DocKind = Literal[
+    "evidence",
+    "boilerplate",
+    "lexical_decoy",
+    "contradiction",
+    "resolution",
+    "background",
+]
+
+QueryType = Literal[
+    "inference",
+    "comparison",
+    "temporal",
+    "contradiction",
+    "null",
+]
+
+ActionKind = Literal["search", "read", "distill", "answer", "abstain"]
+
+
+@dataclass(frozen=True)
+class Document:
+    """A single document or passage chunk inside a corpus."""
+
+    doc_id: str
+    title: str
+    text: str
+    tokens: int
+    kind: DocKind = "background"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ClaimTriple:
+    """Structured factual assertion extracted from a document for sheaf consistency checking."""
+
+    subject: str
+    predicate: str
+    value: str
+    polarity: float  # +1.0 for affirmative, -1.0 for negated/contradicted, or numeric projection
+    doc_id: str
+    span: str
+    confidence: float = 1.0
+    is_authoritative: bool = False
+
+
+@dataclass(frozen=True)
+class QueryTask:
+    """A single multi-hop QA, contradiction-audit, or abstention benchmark query."""
+
+    query_id: str
+    question: str
+    regime: RegimeName
+    query_type: QueryType
+    required_doc_ids: tuple[str, ...]
+    gold_answer: str | None  # None iff unanswerable (abstain expected)
+    answer_aliases: tuple[str, ...] = ()
+    distractor_doc_ids: tuple[str, ...] = ()
+    contradictory_pairs: tuple[tuple[str, str], ...] = ()
+    seed_entities: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RetrievalHit:
+    """Single document retrieved from the hybrid Fisher-Rao / lexical / dense index."""
+
+    doc_id: str
+    score: float
+    cosine_score: float
+    fisher_rao_dist: float
+    access_count: int
+    channel_scores: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class UncertaintyEstimate:
+    """Decomposed epistemic vs. aleatoric uncertainty & belief-shift telemetry."""
+
+    total_entropy: float
+    aleatoric: float
+    epistemic: float
+    committee_js: float
+    fisher_rao_shift: float
+    dirichlet_strength: float
+    should_search: bool
+    should_abstain: bool
+
+
+@dataclass(frozen=True)
+class ContradictionWitness:
+    """An algebraically detected cellular-sheaf H^1 contradiction across documents."""
+
+    entity: str
+    predicate: str
+    doc_ids: tuple[str, ...]
+    values: tuple[str, ...]
+    coboundary_energy: float
+    resolved: bool
+    resolution_doc_id: str | None = None
+
+
+@dataclass(frozen=True)
+class EpisodeResult:
+    """Complete evaluation record for a single (regime, method, seed, query) episode."""
+
+    query_id: str
+    regime: RegimeName
+    method: str
+    seed: int
+    predicted_answer: str | None
+    abstained: bool
+    exact_match: bool
+    token_f1: float
+    calibrated_correct: bool  # True if answerable & EM, OR unanswerable & abstained
+    required_doc_recall: float
+    distractor_rate: float
+    boilerplate_rate: float
+    decoy_rate: float
+    contradiction_recall: float
+    total_tokens_read: int
+    num_search_steps: int
+    mean_belief_shift_fr: float
+    final_epistemic: float
+    final_aleatoric: float
+    trace: list[dict[str, Any]] = field(default_factory=list)

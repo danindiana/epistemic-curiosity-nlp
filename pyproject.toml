@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "epistemic-curiosity-nlp"
+version = "0.1.0"
+description = "Curiosity-driven multi-hop RAG, Fisher-Rao + Sheaf contradiction document auditing, and a 5-regime adversarial NLP curiosity testbed."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [{ name = "danindiana" }]
+keywords = [
+  "nlp",
+  "rag",
+  "artificial-curiosity",
+  "epistemic-uncertainty",
+  "fisher-rao",
+  "sheaf-cohomology",
+  "active-learning",
+  "information-gain",
+  "mcp",
+]
+dependencies = [
+  "numpy>=1.26.0",
+  "scipy>=1.13.0",
+  "scikit-learn>=1.5.0",
+  "sympy>=1.13.0",
+  "matplotlib>=3.9.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3.0",
+  "ruff>=0.7.0",
+]
+pdf = [
+  "pypdf>=5.0.0",
+]
+
+[project.scripts]
+ecnlp = "epistemic_curiosity_nlp.cli:main"
+ecnlp-mcp = "epistemic_curiosity_nlp.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/epistemic_curiosity_nlp"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
