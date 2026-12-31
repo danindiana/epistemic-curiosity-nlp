@@ -141,12 +141,12 @@ def make_architecture_diagram(out_path: pathlib.Path) -> None:
         21,
         "3. Sheaf H^1 Contradiction Auditor",
         [
-            "• Declarative claim extractor (s, p, v, pol)",
+            "• Declarative claim + date extractor (s, p, v, date)",
             "• Cellular sheaf over (entity, predicate)",
             "• Coboundary energy E = ||delta^0 x||_2^2 > 0",
             "• Flags H^1 != 0 contradiction witnesses",
-            "• Authoritative erratum resolution tracking",
-            "• ActiveCorpusExplorer under token budget",
+            "• General temporal-recency (>=90d) resolution",
+            "• Title-free ActiveCorpusExplorer under budget",
         ],
         AMBER,
     )
@@ -156,14 +156,14 @@ def make_architecture_diagram(out_path: pathlib.Path) -> None:
         5,
         45,
         20,
-        "4. Adversarial NLP Curiosity Testbed (5 Regimes x 9 Policies)",
+        "4. Adversarial NLP Testbed (5 Regimes x 12 Policies)",
         [
-            "• clean_multihop: 2-3 hop entity-bridge chains (Inference/Comp/Temporal)",
-            "• boilerplate_noisy_tv: high-entropy synthetic jargon/log distractor traps",
-            "• lexical_decoy_trap: 80%+ keyword-overlap decoys (ReSeek trap)",
-            "• contradiction_audit: conflicting values + buried authoritative erratum",
-            "• unanswerable_boundary: missing final hop -> calibrated abstention test",
-            "• Zero label leakage: shuffled opaque IDs, text-only signals, paired N=30",
+            "• clean_multihop: 2-3 hop entity-bridge chains (Inf/Comp/Temp)",
+            "• boilerplate_noisy_tv: length-matched (39-49w) noisy-TV traps",
+            "• lexical_decoy_trap: keyword-overlap decoys (ReSeek trap)",
+            "• contradiction_audit: contemporaneous conflict + later update",
+            "• unanswerable_boundary: missing final hop -> EU abstention",
+            "• Neutral titles, matched lengths, Dev vs Held-Out template splits",
         ],
         EMERALD,
     )
@@ -265,7 +265,15 @@ def make_regime_bars_and_abstention(summary: dict[str, Any], out_path: pathlib.P
     ax.set_xlabel("5-Regime Macro Calibrated Accuracy (%)")
     ax.set_title("Dev vs. Held-Out Template Generalization", fontweight="bold")
     ax.grid(axis="x", color=GRID_COL, linestyle="--", alpha=0.6)
-    ax.legend(loc="lower right", facecolor=DARK_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL, fontsize=8.0)
+    ax.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.14),
+        ncol=2,
+        facecolor=DARK_BG,
+        edgecolor=GRID_COL,
+        labelcolor=TEXT_COL,
+        fontsize=8.3,
+    )
     for bar, val in zip(bars, held_means, strict=True):
         ax.text(min(105, val + 1.8), bar.get_y() + bar.get_height() / 2, f"{val:.1f}%", va="center", color=TEXT_COL, fontsize=7.8, fontweight="bold")
 
@@ -284,9 +292,17 @@ def make_regime_bars_and_abstention(summary: dict[str, Any], out_path: pathlib.P
     ax2.set_xlabel("Rate (%)")
     ax2.set_title("Sheaf Contradiction Resolution vs. Knowledge-Boundary Abstention", fontweight="bold")
     ax2.grid(axis="x", color=GRID_COL, linestyle="--", alpha=0.6)
-    ax2.legend(loc="lower right", facecolor=DARK_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL, fontsize=8.5)
+    ax2.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.14),
+        ncol=1,
+        facecolor=DARK_BG,
+        edgecolor=GRID_COL,
+        labelcolor=TEXT_COL,
+        fontsize=8.3,
+    )
 
-    fig.tight_layout(pad=1.0)
+    fig.tight_layout(pad=1.0, rect=(0, 0.06, 1, 1))
     fig.savefig(out_path, facecolor=DARK_BG, dpi=200)
     plt.close(fig)
 

@@ -1,15 +1,51 @@
 {
   "git": {
-    "git_sha": "23bccab354431e8051eec368ec3687594185071e",
+    "git_sha": "3e267ca711a23536fd7d07d5454f5dc03969d4fb",
     "git_dirty": false
   },
-  "seeds": 30,
+  "seeds_per_split": 30,
   "queries_per_seed": 4,
-  "total_episodes": 5400,
+  "methods": [
+    "fixed_topk_cosine",
+    "iterative_bm25_naive",
+    "shortest_first_rag",
+    "entropy_only_rag",
+    "mind_uncertainty_rag",
+    "logtoku_dirichlet_rag",
+    "committee_disagreement_rag",
+    "committee_plus_sheaf",
+    "fisher_rao_retrieval_rag",
+    "gehc_nlp_belief_shift",
+    "c_q_no_cost",
+    "c_q_hybrid_curiosity"
+  ],
+  "regimes": [
+    "clean_multihop",
+    "boilerplate_noisy_tv",
+    "lexical_decoy_trap",
+    "contradiction_audit",
+    "unanswerable_boundary"
+  ],
+  "total_episodes": 14400,
   "max_steps": 5,
   "token_budget": 1200,
-  "elapsed_s": 38.34,
-  "archive_file": "runs.jsonl.gz",
-  "archive_bytes": 68681,
-  "sha256_gz": "b19287507d8a6660fd73ad9716054d632076e8a9a15492a629205f88e70b5fdf"
+  "elapsed_s": 152.29,
+  "splits": {
+    "dev": {
+      "archive_file": "runs_dev.jsonl.gz",
+      "archive_bytes": 186446,
+      "sha256_gz": "de1d22c74d8ae822f76c64672e71cd6016ed4423dfa1b72a7be049f65f85a9bf",
+      "episodes": 7200,
+      "seed_offset": 0,
+      "elapsed_s": 72.18
+    },
+    "heldout": {
+      "archive_file": "runs_heldout.jsonl.gz",
+      "archive_bytes": 185743,
+      "sha256_gz": "60c840dff50d8ad4cff4f5ed6822242bc587cdec695f1b51f773292393bbefa6",
+      "episodes": 7200,
+      "seed_offset": 1000,
+      "elapsed_s": 71.53
+    }
+  }
 }
