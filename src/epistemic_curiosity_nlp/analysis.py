@@ -243,10 +243,13 @@ def compute_eu_vs_h_ablation(
         else:
             ci_lo, ci_hi = 0.0, 0.0
 
-        # Exact disagreement breakdown (Round-3 S4 / T4)
+        # Exact disagreement breakdown (Round-3 S4 / Round-4 U5 per-regime attribution)
         eu_right_h_over_abstains = 0
         eu_right_h_answers_wrong = 0
         h_right_eu_wrong = 0
+        eu_right_by_regime: dict[str, int] = defaultdict(int)
+        h_right_by_regime: dict[str, int] = defaultdict(int)
+        slot_diffs: dict[tuple[str, int], list[float]] = defaultdict(list)
         for r in h_m:
             no_cand = r.get("best_candidate") is None
             ab_h = no_cand or (float(r["final_total_entropy"]) > t_h)
@@ -254,13 +257,63 @@ def compute_eu_vs_h_ablation(
             is_unans = r["regime"] == "unanswerable_boundary"
             ok_h = ab_h if is_unans else ((not ab_h) and bool(r.get("candidate_matches_gold", False)))
             ok_eu = ab_eu if is_unans else ((not ab_eu) and bool(r.get("candidate_matches_gold", False)))
+            q_meta = r.get("query_metadata") or {}
+            slot_id = int(q_meta.get("res_tmpl_idx", int(str(r.get("query_id", "0"))[-1]) if str(r.get("query_id", "")).endswith(tuple("0123456789")) else 0))
+            slot_diffs[(str(r["regime"]), slot_id)].append(float(int(ok_eu) - int(ok_h)))
             if ok_eu != ok_h:
                 if ok_eu and ab_h:
                     eu_right_h_over_abstains += 1
+                    eu_right_by_regime[str(r["regime"])] += 1
                 elif ok_eu:
                     eu_right_h_answers_wrong += 1
+                    eu_right_by_regime[str(r["regime"])] += 1
                 else:
                     h_right_eu_wrong += 1
+                    h_right_by_regime[str(r["regime"])] += 1
+
+        # Round-4 V4: Two-way bootstrap CI resampling BOTH seeds and template slots
+        slot_keys = sorted(slot_diffs.keys())
+        if seeds and slot_keys:
+            by_seed_slot: dict[tuple[int, tuple[str, int]], list[float]] = defaultdict(list)
+            for r in h_m:
+                no_cand = r.get("best_candidate") is None
+                ab_h = no_cand or (float(r["final_total_entropy"]) > t_h)
+                ab_eu = no_cand or (float(r["final_epistemic"]) > t_eu)
+                is_unans = r["regime"] == "unanswerable_boundary"
+                ok_h = ab_h if is_unans else ((not ab_h) and bool(r.get("candidate_matches_gold", False)))
+                ok_eu = ab_eu if is_unans else ((not ab_eu) and bool(r.get("candidate_matches_gold", False)))
+                q_meta = r.get("query_metadata") or {}
+                slot_id = int(q_meta.get("res_tmpl_idx", int(str(r.get("query_id", "0"))[-1]) if str(r.get("query_id", "")).endswith(tuple("0123456789")) else 0))
+                by_seed_slot[(int(r["seed"]), (str(r["regime"]), slot_id))].append(
+                    float(int(ok_eu) - int(ok_h))
+                )
+            two_way_boots = np.empty(1000, dtype=float)
+            n_s = len(seeds)
+            n_sl = len(slot_keys)
+            for b in range(1000):
+                ds = rng.integers(0, n_s, size=n_s)
+                dsl = rng.integers(0, n_sl, size=n_sl)
+                s_weights = np.bincount(ds, minlength=n_s)
+                sl_weights = np.bincount(dsl, minlength=n_sl)
+                num = 0.0
+                den = 0.0
+                for si, sw in enumerate(s_weights):
+                    if sw == 0:
+                        continue
+                    s_val = seeds[si]
+                    for sli, slw in enumerate(sl_weights):
+                        if slw == 0:
+                            continue
+                        vals = by_seed_slot.get((s_val, slot_keys[sli]))
+                        if vals:
+                            w = float(sw * slw)
+                            num += w * float(sum(vals))
+                            den += w * float(len(vals))
+                two_way_boots[b] = (num / den) if den > 0.0 else 0.0
+            ci_lo_2w = float(np.quantile(two_way_boots, 0.025))
+            ci_hi_2w = float(np.quantile(two_way_boots, 0.975))
+        else:
+            ci_lo_2w, ci_hi_2w = ci_lo, ci_hi
 
         out[m] = {
             "dev_threshold_h": t_h,
@@ -272,9 +325,13 @@ def compute_eu_vs_h_ablation(
             "heldout_diff_eu_minus_h": float(held_acc_eu - held_acc_h),
             "diff_ci_low": ci_lo,
             "diff_ci_high": ci_hi,
+            "diff_ci_low_two_way": ci_lo_2w,
+            "diff_ci_high_two_way": ci_hi_2w,
             "eu_right_h_over_abstains": eu_right_h_over_abstains,
             "eu_right_h_answers_wrong": eu_right_h_answers_wrong,
             "h_right_eu_wrong": h_right_eu_wrong,
+            "eu_right_by_regime": dict(sorted(eu_right_by_regime.items())),
+            "h_right_by_regime": dict(sorted(h_right_by_regime.items())),
         }
     return out
 
@@ -547,11 +604,23 @@ def _aggregate_seed_bucket(
     cal_boot = iqm_bootstrap(cal_seed_vals, n_boot=2000, seed=seed_for_boot)
     cal_k = sum(1 for e in all_eps if bool(e["calibrated_correct"]))
     cal_n = len(all_eps)
+    n_abstained = sum(1 for e in all_eps if bool(e["abstained"]))
+    n_answered = cal_n - n_abstained
+    n_wrong_answered = sum(
+        1 for e in all_eps if (not bool(e["abstained"])) and (not bool(e["calibrated_correct"]))
+    )
+    n_correct_answered = sum(
+        1 for e in all_eps if (not bool(e["abstained"])) and bool(e["calibrated_correct"])
+    )
     w_lo, w_hi = wilson_ci(cal_k, cal_n)
 
     summary: dict[str, Any] = {
         "n_seeds": len(seeds),
         "n_episodes": cal_n,
+        "n_answered": n_answered,
+        "n_correct_answered": n_correct_answered,
+        "n_abstained": n_abstained,
+        "n_wrong_answered": n_wrong_answered,
         "calibrated_acc": {
             "mean": cal_boot["mean"],
             "std": cal_boot["std"],
@@ -728,6 +797,49 @@ def summarize_benchmark(
         rm_seed_means,
     )
 
+    # Round-4 V2c & V4: Per-factor-level breakdown on contradiction_audit (answer/abstain/wrong)
+    contradiction_by_factor: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+    contra_eps = [e for e in norm if e["regime"] == "contradiction_audit"]
+    if contra_eps:
+        for factor_key in ("date_variant", "has_nonresolving_newest", "res_has_backref", "res_tmpl_idx"):
+            factor_map: dict[str, dict[str, dict[str, Any]]] = {}
+            levels = sorted(
+                {
+                    str((e.get("query_metadata") or {}).get(factor_key))
+                    for e in contra_eps
+                    if (e.get("query_metadata") or {}).get(factor_key) is not None
+                }
+            )
+            if not levels:
+                continue
+            for lvl in levels:
+                factor_map[lvl] = {}
+                for meth in present_methods:
+                    sub = [
+                        e
+                        for e in contra_eps
+                        if e["method"] == meth
+                        and str((e.get("query_metadata") or {}).get(factor_key)) == lvl
+                    ]
+                    if not sub:
+                        continue
+                    n_sub = len(sub)
+                    n_ok = sum(1 for e in sub if bool(e["calibrated_correct"]))
+                    n_ab = sum(1 for e in sub if bool(e["abstained"]))
+                    n_wr = sum(
+                        1
+                        for e in sub
+                        if (not bool(e["abstained"])) and (not bool(e["calibrated_correct"]))
+                    )
+                    factor_map[lvl][meth] = {
+                        "n": n_sub,
+                        "calibrated_acc": float(n_ok / n_sub),
+                        "n_correct": n_ok,
+                        "n_abstained": n_ab,
+                        "n_wrong": n_wr,
+                    }
+            contradiction_by_factor[factor_key] = factor_map
+
     return {
         "regimes": present_regimes,
         "methods": present_methods,
@@ -739,4 +851,5 @@ def summarize_benchmark(
         "contrasts_by_regime": contrasts_by_regime,
         "ablation_contrasts_overall": ablation_contrasts_overall,
         "ablation_contrasts_by_regime": ablation_contrasts_by_regime,
+        "contradiction_by_factor": contradiction_by_factor,
     }

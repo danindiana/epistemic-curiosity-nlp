@@ -149,4 +149,5 @@ class EpisodeResult:
     best_candidate: str | None = None
     candidate_matches_gold: bool = False
     wrong_answered: bool = False
+    query_metadata: dict[str, Any] = field(default_factory=dict)
     trace: list[dict[str, Any]] = field(default_factory=list)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
 import json
 import math
@@ -36,10 +37,9 @@ _PROVISIONAL_RE = re.compile(
     r"carries\s+over\s+an?\s+old)\b",
     re.IGNORECASE,
 )
-# Minimal sentence-level explicit supersession cue (strictly DEV-derived, zero held-out-only words).
-# Primary contradiction resolution uses vocabulary-free structural back-reference (S2a)!
+# Minimal sentence-level explicit supersession cue (strictly DEV-derived, zero non-DEV words).
 _SUPERSESSION_RE = re.compile(
-    r"\b(?:supersed(?:e[sd]?|ing)|erratum|retraction)\b",
+    r"\b(?:supersed(?:e[sd]?|ing))\b",
     re.IGNORECASE,
 )
 _MONTH_MAP: dict[str, int] = {
@@ -91,7 +91,7 @@ _MY_DATE_RE = re.compile(
 _QUARTER_DATE_RE = re.compile(r"\bQ([1-4])\s+(\d{4})\b|\b(\d{4})\s+Q([1-4])\b", re.IGNORECASE)
 _NEGATION_RE = re.compile(
     r"\b(?:does\s+not|did\s+not|is\s+not|was\s+not|are\s+not|were\s+not|cannot|never|"
-    r"retracted|incorrect|false\s+claim|no\s+longer|not\s+true|refuted|invalidated)\b",
+    r"retracted|incorrect|false\s+claim|no\s+longer|not\s+true|invalidated)\b",
     re.IGNORECASE,
 )
 _SUPERSEDED_CLAUSE_RE = re.compile(
@@ -189,6 +189,13 @@ _UNIT_CONVERSIONS_LOWER: dict[str, tuple[str, float]] = {
     "kg": ("g", 1_000.0),
     "kw": ("w", 1_000.0),
     "w": ("w", 1.0),
+    "kb": ("gb", 1.0 / (1024.0 * 1024.0)),
+    "mb": ("gb", 1.0 / 1024.0),
+    "gb": ("gb", 1.0),
+    "tb": ("gb", 1024.0),
+    "kb/s": ("gb/s", 1.0 / (1024.0 * 1024.0)),
+    "mb/s": ("gb/s", 1.0 / 1024.0),
+    "gb/s": ("gb/s", 1.0),
 }
 
 # Ordered structured claim extraction patterns (strictly generic / DEV-only;
@@ -312,7 +319,7 @@ _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         re.compile(
             rf"^{_ENTITY_PAT}\s+([a-z][a-z0-9_/-]{{1,28}})\s*[:=]\s*([^.;]+)",
         ),
-        "subj_pred_val",
+        "subj_pred_val_colon",
     ),
     # "<Entity> = <Value>" (e.g., "X = 42 ms")
     (
@@ -491,17 +498,116 @@ _MEASURE_WITH_UNIT_RE = re.compile(
     re.IGNORECASE,
 )
 _YEAR_VAL_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+# Strictly DEV-present speculative/non-assertive clause cues (zero heldout/heldout2-only words).
 _SPECULATIVE_CLAUSE_RE = re.compile(
-    r"\b(?:unpublished|pending|without|targets?|roadmap|goals?|forecasts?|neither|omitting|"
-    r"comparative|discussing|mention(?:s|ing)?|allude|cite[sd]?|citing|hypothetical|prospective)\b",
+    r"\b(?:without|targets?|roadmap|goals?|forecasts?|omitting|"
+    r"mention(?:s|ing)?|cite[sd]?|citing|hypothetical|prospective)\b",
     re.IGNORECASE,
 )
-_LOCATIVE_PREFIX_RE = re.compile(r"^(?:inside|underneath|beneath|within|in)\b", re.IGNORECASE)
-_PASSIVE_BY_RE = re.compile(r"\b(?:is|was|are|were)\b[^.;]*\bby\b", re.IGNORECASE)
-_ACTIVE_PROVIDER_VERB_RE = re.compile(
-    r"\b(?:serves?|acts?|forms?|provides?|supplies?|powers?|underpins?|underlies?|supports?|backs?|drives?)\b",
-    re.IGNORECASE,
-)
+
+
+@functools.lru_cache(maxsize=1)
+def _learn_dev_metric_unit_map() -> dict[str, frozenset[str]]:
+    """Learn canonical metric -> unit family mapping strictly from DEV benchmark value sentences (V1b)."""
+    from epistemic_curiosity_nlp.benchmark import REGIMES, generate_benchmark_instance
+
+    learned: dict[str, set[str]] = defaultdict(set)
+    for reg in REGIMES:
+        if reg == "unanswerable_boundary":
+            continue
+        for seed in range(6):
+            docs, _ = generate_benchmark_instance(reg, seed=seed, n_queries=4, template_split="dev")
+            for doc in docs:
+                for seg in _SENTENCE_SPLIT_RE.split(doc.text.strip()):
+                    stripped = _strip_date_mentions(seg.strip())
+                    attrs = list(dict.fromkeys(m.group(1).lower() for m in _KNOWN_ATTR_RE.finditer(stripped)))
+                    if len(attrs) != 1:
+                        continue
+                    pred = attrs[0]
+                    if pred == "year":
+                        if _YEAR_VAL_RE.search(stripped):
+                            learned[pred].add("")
+                        continue
+                    unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(stripped))
+                    if len(unit_matches) == 1:
+                        m = unit_matches[0]
+                        raw_val = (
+                            f"{m.group(1)}{m.group(2)}"
+                            if m.group(2) == "%"
+                            else f"{m.group(1)} {m.group(2)}"
+                        )
+                        parsed = _parse_numeric_value(raw_val)
+                        if parsed is not None:
+                            learned[pred].add(parsed[1])
+    return {k: frozenset(v) for k, v in learned.items()}
+
+
+def _select_best_measure_match(
+    stripped: str,
+    matches: list[re.Match[str]],
+    entity: str,
+    pred: str,
+    allowed_units: frozenset[str] | None,
+) -> re.Match[str] | None:
+    """Select the target measurement from a multi-quantity clause using DEV-learned unit family + locality (V1b)."""
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return matches[0]
+
+    candidates = list(matches)
+    if allowed_units:
+        unit_filtered: list[re.Match[str]] = []
+        for m in candidates:
+            if m.lastindex and m.lastindex >= 2:
+                raw_val = (
+                    f"{m.group(1)}{m.group(2)}"
+                    if m.group(2) == "%"
+                    else f"{m.group(1)} {m.group(2)}"
+                )
+            else:
+                raw_val = m.group(1)
+            parsed = _parse_numeric_value(raw_val)
+            if parsed is not None and parsed[1] in allowed_units:
+                unit_filtered.append(m)
+        if unit_filtered:
+            candidates = unit_filtered
+    if len(candidates) == 1:
+        return candidates[0]
+
+    # Disambiguate remaining same-unit quantities (e.g., "At 50% load, X reached 94% accuracy.")
+    # via comma sub-clause locality and character distance to the metric attribute and entity.
+    ent_pos = stripped.find(entity)
+    pred_m = re.search(rf"\b{re.escape(pred)}\b", stripped, flags=re.IGNORECASE)
+    pred_pos = pred_m.start() if pred_m else ent_pos
+
+    # Compute comma-separated sub-clause intervals
+    sub_spans: list[tuple[int, int]] = []
+    start = 0
+    for cm in re.finditer(r",", stripped):
+        sub_spans.append((start, cm.start()))
+        start = cm.end()
+    sub_spans.append((start, len(stripped)))
+
+    def _span_idx(pos: int) -> int:
+        for i, (lo, hi) in enumerate(sub_spans):
+            if lo <= pos <= hi:
+                return i
+        return 0
+
+    ent_span = _span_idx(ent_pos)
+    pred_span = _span_idx(pred_pos)
+
+    def _rank_match(m: re.Match[str]) -> tuple[int, int, int, int]:
+        m_mid = (m.start() + m.end()) // 2
+        m_span = _span_idx(m_mid)
+        same_both = 0 if (m_span == ent_span and m_span == pred_span) else 1
+        same_pred = 0 if (m_span == pred_span) else 1
+        dist_pred = abs(m_mid - pred_pos)
+        dist_ent = abs(m_mid - ent_pos)
+        return (same_both, same_pred, dist_pred, dist_ent)
+
+    return min(candidates, key=_rank_match)
 
 
 def _strip_date_mentions(text: str) -> str:
@@ -535,13 +641,15 @@ def _extract_non_date_measurements(text: str, allow_bare_years: bool = False) ->
 
 
 def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str] | None:
-    """Syntax-agnostic English clause extractor for unseen value and link phrasings (Round-3 S1a).
+    """Syntax-agnostic English clause extractor for unseen value and link phrasings (V1a, V1b).
 
-    Requires zero per-template regexes:
-      1. Value claim: concise declarative clause containing exactly 1 entity, 1 metric attribute,
-         and 1 non-date measurement (with matching unit or bare year when attribute == 'year').
-      2. Link claim: concise declarative clause (<= 14 words, no measurements) containing exactly
-         2 distinct entities, with direction determined by standard English voice/provider grammar.
+    Zero direction verb lists and zero per-template regexes:
+      1. Value claim: declarative clause (<= 24 words) containing 1 entity, 1 metric attribute,
+         and >= 1 non-date measurement, disambiguated via DEV-learned metric-to-unit mapping
+         and comma-clause locality when multiple quantities appear (e.g. "At 50% load, ...").
+      2. Link claim: declarative clause (<= 20 words, no metric attribute or measurement)
+         containing exactly 2 distinct entities, stored as an undirected ``linked_to`` edge
+         so multi-hop traversal follows from the question root entity without verb lists.
     """
     if _SPECULATIVE_CLAUSE_RE.search(clause):
         return None
@@ -550,47 +658,48 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str] | None:
     if not entities:
         return None
 
-    # 1. Value claim: 1 entity + 1 attribute + 1 non-date measurement
-    if len(entities) == 1 and len(stripped.split()) <= 18:
+    # 1. Value claim: 1 entity + 1 metric attribute + >= 1 non-date measurement
+    if len(entities) == 1 and len(stripped.split()) <= 24:
         attrs = list(dict.fromkeys(m.group(1).lower() for m in _KNOWN_ATTR_RE.finditer(stripped)))
         if len(attrs) == 1:
             pred = attrs[0]
-            unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(stripped))
-            if unit_matches and pred != "year":
-                if len(unit_matches) == 1:
-                    m = unit_matches[0]
-                    val = f"{m.group(1)}{m.group(2)}" if m.group(2) == "%" else f"{m.group(1)} {m.group(2)}"
+            dev_unit_map = _learn_dev_metric_unit_map()
+            allowed_units = dev_unit_map.get(pred)
+            if pred != "year":
+                unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(stripped))
+                chosen = _select_best_measure_match(
+                    stripped, unit_matches, entities[0], pred, allowed_units
+                )
+                if chosen is not None:
+                    val = (
+                        f"{chosen.group(1)}{chosen.group(2)}"
+                        if chosen.group(2) == "%"
+                        else f"{chosen.group(1)} {chosen.group(2)}"
+                    )
                     return (entities[0], pred, val)
-            elif pred == "year":
+            else:
                 yr_matches = list(_YEAR_VAL_RE.finditer(stripped))
-                if len(yr_matches) == 1:
-                    return (entities[0], "year", yr_matches[0].group(1))
+                chosen = _select_best_measure_match(
+                    stripped, yr_matches, entities[0], pred, allowed_units
+                )
+                if chosen is not None:
+                    return (entities[0], "year", chosen.group(1))
         return None
 
-    # 2. Link claim: 2 distinct entities in a concise declarative sentence with no measurements
-    if len(entities) == 2 and len(stripped.split()) <= 14:
-        if _MEASURE_WITH_UNIT_RE.search(stripped):
+    # 2. Link claim: 2 distinct entities in a declarative sentence with no metric/measurement
+    if len(entities) == 2 and len(stripped.split()) <= 20:
+        if _MEASURE_WITH_UNIT_RE.search(stripped) or _KNOWN_ATTR_RE.search(stripped):
             return None
         e1, e2 = entities[0], entities[1]
         i1 = stripped.find(e1)
         i2 = stripped.find(e2, i1 + len(e1))
         if i1 < 0 or i2 < 0:
             return None
-        prefix = stripped[:i1].strip()
         between = stripped[i1 + len(e1) : i2].strip()
-        # Reject simple noun-phrase coordination ("E1 and E2", "E1 or E2")
+        # Reject simple noun-phrase coordination ("E1 and E2", "E1 or E2", "E1 vs E2")
         if re.fullmatch(r"[,]?\s*(?:and|or|vs\.?|versus)\s*", between, flags=re.IGNORECASE):
             return None
-        is_locative = bool(_LOCATIVE_PREFIX_RE.search(prefix))
-        is_passive = bool(_PASSIVE_BY_RE.search(between))
-        is_active_provider = (
-            (not is_locative)
-            and (not is_passive)
-            and bool(_ACTIVE_PROVIDER_VERB_RE.search(between))
-        )
-        if is_active_provider:
-            return (e2, "uses", e1)
-        return (e1, "uses", e2)
+        return (e1, "linked_to", e2)
 
     return None
 
@@ -700,10 +809,14 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 pred_raw = match.group(1)
                 subj_raw = match.group(2)
                 val_raw = match.group(3)
-            elif mode in {"subj_pred_val", "verb_pred"}:
+            elif mode in {"subj_pred_val", "subj_pred_val_colon", "verb_pred"}:
                 subj_raw = match.group(1)
                 pred_raw = match.group(2)
                 val_raw = match.group(3)
+                if mode == "subj_pred_val_colon" and not (
+                    _CAMEL_OR_NUM_ENT_RE.search(subj_raw) or len(subj_raw.split()) >= 2
+                ):
+                    continue
             elif mode.startswith("fixed:"):
                 subj_raw = match.group(1)
                 pred_raw = mode.split(":", 1)[1]
@@ -911,16 +1024,20 @@ class SheafConsistencyAuditor:
         group: list[ClaimTriple],
         prefer_latest: bool = False,
     ) -> list[ClaimTriple]:
-        """Return superseding affirmative claims via authority, structural back-reference, or recency.
+        """Return superseding affirmative claims via weighted pairwise Condorcet evidence (V2b).
 
-        Round-3 S2a (vocabulary-free primary resolution):
+        Combines four non-exclusive epistemic signals rather than treating any single feature
+        as an unconditional label:
           1. Explicit ``is_authoritative`` erratum/retraction claims win if internally consistent.
-          2. Structural back-reference: a non-copy claim whose document explicitly cites >= 1
-             rival conflicting value from ``group`` (``referenced_values`` intersects rival values)
-             structurally adjudicates the conflict — zero keyword lists, zero date-gap constants!
-          3. Explicit sentence-level supersession cue (e.g., "This supersedes ...") if consistent.
-          4. When ``prefer_latest=True`` (explicit "latest" queries or competing dated links),
-             strictly newest dated non-copy claim wins with zero fixed day margin.
+          2. Pairwise evidence dominance ``M(u, v)`` over distinct candidate values combining:
+             - Non-copy vs recognized copy-echo (``+1.2``)
+             - Explicit DEV supersession cue (``+1.0``)
+             - Targeted rival back-reference (``+0.6`` iff ``u`` cites ``v`` specifically;
+               citing an unrelated 3rd value grants zero credit against ``v``!)
+             - Recency (``+1.0`` ONLY when ``prefer_latest=True``, both candidates are non-copy,
+               and both have observed dates; missing dates are never treated as older!)
+          3. A candidate wins iff it strictly dominates every rival with margin >= 0.55;
+             otherwise returns ``[]`` so the contradiction stays unresolved and triggers abstention.
         """
         affirmative = [c for c in group if c.polarity > 0.0]
         if not affirmative:
@@ -930,54 +1047,76 @@ class SheafConsistencyAuditor:
         if auth_affirmative and _group_coboundary_energy(auth_affirmative) <= 1e-12:
             return auth_affirmative
 
-        distinct_vals = {_normalize_value(c.value) for c in affirmative}
-        if len(distinct_vals) <= 1:
+        by_val: dict[str, list[ClaimTriple]] = defaultdict(list)
+        for c in affirmative:
+            by_val[_normalize_value(c.value)].append(c)
+        if len(by_val) <= 1:
             return []
 
-        non_copy = [c for c in affirmative if not c.is_provisional]
-        pool = non_copy if non_copy else affirmative
+        # Representative claim per distinct value: prefer non-copy, superseding, newest dated
+        rep_by_val: dict[str, ClaimTriple] = {}
+        refs_by_val: dict[str, set[str]] = {}
+        for vk, clist in by_val.items():
+            non_copy = [c for c in clist if not c.is_provisional]
+            pool = non_copy if non_copy else clist
+            rep = max(
+                pool,
+                key=lambda c: (
+                    0 if c.is_provisional else 1,
+                    1 if c.is_superseding else 0,
+                    c.published_ord if c.published_ord is not None else -1,
+                    c.confidence,
+                    c.doc_id,
+                ),
+            )
+            rep_by_val[vk] = rep
+            refs_by_val[vk] = {rv for c in pool for rv in c.referenced_values}
 
-        # 2. Structural back-reference (100% vocabulary-free!): doc asserts v* and mentions rival v != v*
-        backref_claims = [
-            c
-            for c in pool
-            if c.referenced_values
-            and any(rv in distinct_vals and rv != _normalize_value(c.value) for rv in c.referenced_values)
+        val_keys = sorted(by_val.keys())
+        margin_req = 0.55
+
+        def _pairwise_margin(u: str, v: str) -> float:
+            cu = rep_by_val[u]
+            cv = rep_by_val[v]
+            m_uv = 0.0
+            # Non-copy beats recognized copy-echo
+            if (not cu.is_provisional) and cv.is_provisional:
+                m_uv += 1.2
+            elif cu.is_provisional and (not cv.is_provisional):
+                m_uv -= 1.2
+            # Explicit DEV supersession cue
+            if cu.is_superseding and (not cv.is_superseding):
+                m_uv += 1.0
+            elif cv.is_superseding and (not cu.is_superseding):
+                m_uv -= 1.0
+            # Targeted rival back-reference (symmetric: cancels if mutual; 3rd-party mention ignored)
+            if v in refs_by_val[u]:
+                m_uv += 0.6
+            if u in refs_by_val[v]:
+                m_uv -= 0.6
+            # Recency only when explicitly requested, both are non-copy, and both are dated
+            if (
+                prefer_latest
+                and (not cu.is_provisional)
+                and (not cv.is_provisional)
+                and cu.published_ord is not None
+                and cv.published_ord is not None
+            ):
+                    if cu.published_ord > cv.published_ord:
+                        m_uv += 1.0
+                    elif cv.published_ord > cu.published_ord:
+                        m_uv -= 1.0
+            return m_uv
+
+        winners = [
+            u
+            for u in val_keys
+            if all(_pairwise_margin(u, v) >= margin_req for v in val_keys if v != u)
         ]
-        if backref_claims and _group_coboundary_energy(backref_claims) <= 1e-12:
-            return backref_claims
-
-        # 3. Minimal explicit sentence-level supersession cue (e.g., "supersedes")
-        sup_claims = [c for c in pool if c.is_superseding]
-        if sup_claims and _group_coboundary_energy(sup_claims) <= 1e-12:
-            return sup_claims
-
-        if not prefer_latest:
-            return []
-
-        # 4. Soft date prior for explicit "latest" queries / competing dated links (no day margin!)
-        dated = [c for c in pool if c.published_ord is not None]
-        if len(dated) < 2:
-            return []
-        max_ord_by_val: dict[str, int] = {}
-        for c in dated:
-            vk = _normalize_value(c.value)
-            ord_val = int(c.published_ord)  # type: ignore[arg-type]
-            if vk not in max_ord_by_val or ord_val > max_ord_by_val[vk]:
-                max_ord_by_val[vk] = ord_val
-        if len(max_ord_by_val) <= 1:
-            return []
-        ordered_vals = sorted(max_ord_by_val.items(), key=lambda kv: kv[1], reverse=True)
-        newest_val, newest_ord = ordered_vals[0]
-        second_ord = ordered_vals[1][1]
-        if newest_ord > second_ord:
-            return [
-                c
-                for c in dated
-                if _normalize_value(c.value) == newest_val
-                and c.published_ord is not None
-                and c.published_ord > second_ord
-            ]
+        if len(winners) == 1:
+            win_vk = winners[0]
+            win_claims = [c for c in by_val[win_vk] if not c.is_provisional]
+            return win_claims if win_claims else by_val[win_vk]
         return []
 
     def _non_superseded(
@@ -1022,6 +1161,9 @@ class SheafConsistencyAuditor:
         witnesses: list[ContradictionWitness] = []
 
         for (subj_norm, pred_norm), group in sorted(grouped.items()):
+            # Undirected architecture links can legitimately have degree >= 2 (e.g. multi-hop chains)
+            if pred_norm == "linked_to":
+                continue
             vertices = _distinct_doc_vertices(group)
             if len(vertices) <= 1:
                 continue

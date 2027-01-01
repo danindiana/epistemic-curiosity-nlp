@@ -275,7 +275,7 @@ def _write_gz_records(path: pathlib.Path, records: list[dict[str, Any]]) -> tupl
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run v0.3.0 pre-registered Dev + Held-Out NLP benchmark.")
+    parser = argparse.ArgumentParser(description="Run v0.5.0 pre-registered Dev + Held-Out + HeldOut2 NLP benchmark.")
     parser.add_argument("--stage", choices=("dev", "heldout"), default="heldout")
     parser.add_argument("--results-dir", type=pathlib.Path, default=pathlib.Path("results"))
     parser.add_argument("--prereg-path", type=pathlib.Path, default=DEFAULT_PREREG_PATH)
@@ -316,13 +316,14 @@ def main() -> None:
 
         frozen_th = PolicyThresholds(abstain_thresholds=abstain_map)
         prereg_payload = {
-            "protocol_version": "v0.4.0",
+            "protocol_version": "v0.5.0",
             "created_utc": started_utc,
+            "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
             "tuning_procedure": (
                 "Single unified dev-split optimizer applied identically to every gated policy: "
                 "on DEV seeds 0..N-1 (budget=1200), choose the median of the threshold plateau on "
                 "each method's native uncertainty score (METHOD_GATE_SCORE) maximizing dev calibrated "
-                "accuracy when abstaining iff best_candidate is None or score > t. Frozen before heldout and sealed."
+                "accuracy when abstaining iff best_candidate is None or score > t. Frozen before heldout and heldout2."
             ),
             "dev_tuning_archive": gz_path.name,
             "dev_tuning_archive_bytes": gz_bytes,
@@ -381,8 +382,8 @@ def main() -> None:
     budget_sweep: dict[str, Any] = {}
 
     with Pool(args.workers) as pool:
-        # 2. Run DEV, HELDOUT, AND SEALED (3rd sealed family, S1b) with exact frozen prereg thresholds
-        for split_name, offset in (("dev", 0), ("heldout", 1000), ("sealed", 2000)):
+        # 2. Run DEV, HELDOUT, AND HELDOUT2 (renamed from sealed, V1c) with exact frozen prereg thresholds
+        for split_name, offset in (("dev", 0), ("heldout", 1000), ("heldout2", 2000)):
             t_s = time.perf_counter()
             records = _run_rag_parallel(
                 pool,
@@ -410,9 +411,9 @@ def main() -> None:
                 "elapsed_s": round(dt_s, 2),
             }
 
-        # 3. Trajectory-matched EU-vs-H ablation on BOTH heldout and sealed (Q2 & S4)
+        # 3. Trajectory-matched EU-vs-H ablation on BOTH heldout and heldout2 (Q2, S4, V4)
         eu_vs_h = compute_eu_vs_h_ablation(split_records["dev"], split_records["heldout"])
-        eu_vs_h_sealed = compute_eu_vs_h_ablation(split_records["dev"], split_records["sealed"])
+        eu_vs_h_heldout2 = compute_eu_vs_h_ablation(split_records["dev"], split_records["heldout2"])
 
         # 4. Matched-budget sweep on HELDOUT (B in {180, 260, 350, 1200}) (Q2 & S6b)
         for b_tok in BUDGET_SWEEP_TOKENS:
@@ -461,11 +462,11 @@ def main() -> None:
             template_split="heldout",
             seed_offset=1000,
         )
-        auditor_sealed = run_auditor_benchmark(
+        auditor_heldout2 = run_auditor_benchmark(
             pool,
             n_seeds=args.seeds,
             budget_fraction=args.auditor_budget_fraction,
-            template_split="sealed",
+            template_split="heldout2",
             seed_offset=2000,
         )
         auditor_elapsed = round(time.perf_counter() - t1, 2)
@@ -474,12 +475,13 @@ def main() -> None:
     total_elapsed = round(time.perf_counter() - t0, 2)
 
     manifest = {
-        "protocol_version": "v0.4.0",
+        "protocol_version": "v0.5.0",
         "started_utc": started_utc,
         "finished_utc": finished_utc,
         "git": git_meta,
         "preregistration_file": args.prereg_path.name,
         "preregistration_sha256": frozen_th.prereg_sha256,
+        "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
         "seeds_per_split": args.seeds,
         "queries_per_seed": args.queries_per_seed,
         "methods": list(METHODS),
@@ -495,9 +497,9 @@ def main() -> None:
         "manifest": manifest,
         "dev": split_summaries["dev"],
         "heldout": split_summaries["heldout"],
-        "sealed": split_summaries["sealed"],
+        "heldout2": split_summaries["heldout2"],
         "eu_vs_h_ablation": eu_vs_h,
-        "eu_vs_h_ablation_sealed": eu_vs_h_sealed,
+        "eu_vs_h_ablation_heldout2": eu_vs_h_heldout2,
         "budget_sweep_heldout": budget_sweep,
         "by_regime_method": split_summaries["heldout"]["by_regime_method"],
         "overall_by_method": split_summaries["heldout"]["overall_by_method"],
@@ -519,15 +521,15 @@ def main() -> None:
         "elapsed_s": auditor_elapsed,
         "dev": auditor_dev,
         "heldout": auditor_held,
-        "sealed": auditor_sealed,
+        "heldout2": auditor_heldout2,
         "regimes": auditor_held["regimes"],
     }
     (args.results_dir / "auditor_benchmark.json").write_text(json.dumps(auditor_out, indent=2), encoding="utf-8")
 
-    print(f"\n=== V0.4.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===")
+    print(f"\n=== V0.5.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===")
     print(f"  Git SHA: {git_meta['git_sha']} (dirty={git_meta['git_dirty']}) | Prereg SHA-256: {frozen_th.prereg_sha256}")
-    print(f"  Total primary RAG episodes: {manifest['total_episodes']} (dev + heldout + sealed, + 3 matched-budget sweeps)")
-    for sp_name in ("dev", "heldout", "sealed"):
+    print(f"  Total primary RAG episodes: {manifest['total_episodes']} (dev + heldout + heldout2, + 3 matched-budget sweeps)")
+    for sp_name in ("dev", "heldout", "heldout2"):
         print(f"\n================ {sp_name.upper()} SPLIT (B={args.budget}, 5-Regime Macro) ================")
         ov = split_summaries[sp_name]["overall_by_method"]
         for m in METHODS:

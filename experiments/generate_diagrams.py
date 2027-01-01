@@ -158,10 +158,10 @@ def make_architecture_diagram(out_path: pathlib.Path) -> None:
         20,
         "4. Adversarial NLP Testbed (5 Regimes x 12 Policies)",
         [
-            "• clean_multihop: 3 disjoint splits (DEV / HELDOUT / SEALED)",
+            "• clean_multihop: 3 disjoint splits (DEV / HELDOUT / HELDOUT2)",
             "• boilerplate_noisy_tv: native lengths, zero doubled phrases",
-            "• lexical_decoy_trap: same-template false chains (BoW <= 0.65)",
-            "• contradiction_audit: back-ref resolutions + non-resolving echoes",
+            "• lexical_decoy_trap: independent-date false chains + corroboration",
+            "• contradiction_audit: crossed factors + 50/50 backrefs + echoes",
             "• unanswerable_boundary: dev-tuned preregistration.json gates",
             "• Neutral titles, 4 informative budgets (180/260/350/1200)",
         ],
@@ -254,15 +254,15 @@ def make_regime_bars_and_abstention(summary: dict[str, Any], out_path: pathlib.P
     _style_ax(ax)
     dev_means = [100.0 * summary["dev"]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
     held_means = [100.0 * summary["heldout"]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
-    has_sealed = "sealed" in summary
+    third_key = "heldout2" if "heldout2" in summary else ("sealed" if "sealed" in summary else None)
     y = np.arange(len(methods))
-    if has_sealed:
-        sealed_means = [100.0 * summary["sealed"]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
+    if third_key is not None:
+        third_means = [100.0 * summary[third_key]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
         h_b = 0.26
         ax.barh(y - h_b, dev_means, height=h_b, color=VIOLET, alpha=0.85, label="Dev (Family A)")
         ax.barh(y, held_means, height=h_b, color=EMERALD, label="Held-Out (Family B)")
-        bars = ax.barh(y + h_b, sealed_means, height=h_b, color=CYAN, label="Sealed (3rd Family)")
-        label_vals = sealed_means
+        bars = ax.barh(y + h_b, third_means, height=h_b, color=CYAN, label="Held-Out 2 (Family C)")
+        label_vals = third_means
     else:
         h_b = 0.36
         ax.barh(y - h_b / 2, dev_means, height=h_b, color=VIOLET, alpha=0.82, label="Dev Templates (Family A)")
@@ -273,12 +273,12 @@ def make_regime_bars_and_abstention(summary: dict[str, Any], out_path: pathlib.P
     ax.invert_yaxis()
     ax.set_xlim(0, 112)
     ax.set_xlabel("5-Regime Macro Calibrated Accuracy (%)")
-    ax.set_title("Dev vs. Held-Out vs. Sealed Family Generalization", fontweight="bold")
+    ax.set_title("Dev vs. Held-Out vs. Held-Out 2 Generalization", fontweight="bold")
     ax.grid(axis="x", color=GRID_COL, linestyle="--", alpha=0.6)
     ax.legend(
         loc="upper center",
         bbox_to_anchor=(0.5, -0.14),
-        ncol=3 if has_sealed else 2,
+        ncol=3 if third_key is not None else 2,
         facecolor=DARK_BG,
         edgecolor=GRID_COL,
         labelcolor=TEXT_COL,

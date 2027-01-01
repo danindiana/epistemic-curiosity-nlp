@@ -62,6 +62,7 @@ _EXTRA_METHODS: tuple[str, ...] = (
 
 _LINK_PREDICATES: frozenset[str] = frozenset(
     {
+        "linked_to",
         "uses",
         "use",
         "utilizes",
@@ -336,6 +337,7 @@ class _BeliefState:
     target_doc_ids: tuple[str, ...] = ()
     bridge_doc_ids: tuple[str, ...] = ()
     conflict_doc_ids: tuple[str, ...] = ()
+    has_tied_link_conflict: bool = False
 
 
 def _norm_key(s: str) -> str:
@@ -484,8 +486,10 @@ def _compute_belief_state(
     contradiction discounting (so unresolved conflicts strictly raise both total entropy
     and epistemic mutual information).
     """
+    # Round-4 V1a & V3: Build an UNDIRECTED entity-link graph with independent document-count
+    # corroboration. Zero verb direction lists and ZERO date-based link supersession!
     link_adj: dict[str, list[str]] = defaultdict(list)
-    link_claims_by_subj: dict[str, list[ClaimTriple]] = defaultdict(list)
+    edge_docs: dict[frozenset[str], set[str]] = defaultdict(set)
     canonical_name: dict[str, str] = {}
     bridge_doc_ids_set: set[str] = set()
     for e in parsed_q.question_entities:
@@ -496,41 +500,21 @@ def _compute_belief_state(
         canonical_name.setdefault(s_key, c.subject)
         if _is_link_pred(c.predicate):
             v_key = _norm_key(c.value)
+            if not s_key or not v_key or s_key == v_key:
+                continue
             canonical_name.setdefault(v_key, c.value)
-            link_claims_by_subj[s_key].append(c)
-
-    # S3 content-based link ordering: when multiple competing links exist for the same subject
-    # (e.g., an older competing link vs a newer link), prefer the strictly newest dated link
-    # first and record superseded bridges so their target claims are discounted by content,
-    # NOT by keyword flags!
-    superseded_bridge_keys: set[str] = set()
-    for s_key, l_group in link_claims_by_subj.items():
-        distinct_targets = {_norm_key(c.value) for c in l_group}
-        if len(distinct_targets) > 1:
-            dated_links = [c for c in l_group if c.published_ord is not None]
-            if len(dated_links) >= 2:
-                max_ord_by_tgt: dict[str, int] = {}
-                for c in dated_links:
-                    vk = _norm_key(c.value)
-                    ord_v = int(c.published_ord)  # type: ignore[arg-type]
-                    if vk not in max_ord_by_tgt or ord_v > max_ord_by_tgt[vk]:
-                        max_ord_by_tgt[vk] = ord_v
-                if len(max_ord_by_tgt) > 1:
-                    ordered_t = sorted(max_ord_by_tgt.items(), key=lambda kv: kv[1], reverse=True)
-                    best_t, best_ord = ordered_t[0]
-                    if best_ord > ordered_t[1][1]:
-                        for other_t, _ in ordered_t[1:]:
-                            superseded_bridge_keys.add(other_t)
-                        link_adj[s_key].append(best_t)
-        for c in l_group:
-            v_key = _norm_key(c.value)
+            edge_docs[frozenset((s_key, v_key))].add(c.doc_id)
             if v_key not in link_adj[s_key]:
                 link_adj[s_key].append(v_key)
+            if s_key not in link_adj[v_key]:
+                link_adj[v_key].append(s_key)
 
-    # BFS reachability per root entity (up to depth 3)
+    # BFS reachability per root entity (up to depth 3) with independent-doc corroboration check
     reachable_per_root: dict[str, dict[str, int]] = {}
     all_reachable_keys: set[str] = set()
     discovered_bridges: list[str] = []
+    under_corroborated_bridges: set[str] = set()
+    has_tied_link_conflict = False
 
     for root in parsed_q.question_entities:
         r_key = _norm_key(root)
@@ -540,10 +524,25 @@ def _compute_belief_state(
             curr, depth = queue.popleft()
             if depth >= 3:
                 continue
-            for nxt in link_adj.get(curr, ()):
+            unvisited_nbrs = [nxt for nxt in link_adj.get(curr, ()) if nxt not in visited]
+            if len(unvisited_nbrs) >= 2:
+                supp = {nxt: len(edge_docs[frozenset((curr, nxt))]) for nxt in unvisited_nbrs}
+                max_supp = max(supp.values())
+                top_nbrs = [n for n, cnt in supp.items() if cnt == max_supp]
+                if max_supp >= 2 and len(top_nbrs) == 1:
+                    for n, cnt in supp.items():
+                        if cnt < max_supp:
+                            under_corroborated_bridges.add(n)
+                elif len(top_nbrs) >= 2:
+                    has_tied_link_conflict = True
+                # Order traversal with highest corroboration first (deterministic tie-break)
+                unvisited_nbrs.sort(key=lambda n: (-supp[n], n))
+            for nxt in unvisited_nbrs:
                 if nxt not in visited:
                     visited[nxt] = depth + 1
                     queue.append((nxt, depth + 1))
+                    if curr in under_corroborated_bridges:
+                        under_corroborated_bridges.add(nxt)
                     surf = canonical_name.get(nxt, nxt)
                     if surf not in discovered_bridges:
                         discovered_bridges.append(surf)
@@ -551,7 +550,9 @@ def _compute_belief_state(
         all_reachable_keys.update(visited.keys())
 
     for c in claims:
-        if _is_link_pred(c.predicate) and _norm_key(c.subject) in all_reachable_keys:
+        if _is_link_pred(c.predicate) and (
+            _norm_key(c.subject) in all_reachable_keys or _norm_key(c.value) in all_reachable_keys
+        ):
             bridge_doc_ids_set.add(c.doc_id)
 
     # Index target-predicate claims by subject key
@@ -820,7 +821,7 @@ def _compute_belief_state(
                     else:
                         r_boost = 0.08
                         superseded_vks.add(vk)
-                elif c_subj_key in superseded_bridge_keys:
+                elif c_subj_key in under_corroborated_bridges:
                     r_boost = 0.12
                     superseded_vks.add(vk)
                 elif has_non_prov_chain and c.is_provisional:
@@ -831,11 +832,17 @@ def _compute_belief_state(
                     c, doc_scores, hop_depth=depth, is_linked=True, recency_boost=r_boost
                 )
 
-            # Critical M1 conflict discounting: unresolved H^1 contradictions discount
-            # competing hypotheses and reallocate conflict mass onto __UNKNOWN__,
-            # strictly raising BOTH total entropy and epistemic mutual information.
+            # Critical M1 conflict discounting: unresolved H^1 contradictions OR tied
+            # uncorroborated competing links discount competing hypotheses and reallocate
+            # conflict mass onto __UNKNOWN__, raising BOTH total entropy and EU.
             if unresolved_witnesses:
                 e_eff = max(0.45, coboundary / (0.40 + coboundary))
+                discount = 1.0 / (1.0 + 2.2 * e_eff)
+                alpha_map[_KEY_UNKNOWN] += 0.40 * e_eff
+                for vk in list(val_masses.keys()):
+                    val_masses[vk] *= discount
+            elif has_tied_link_conflict and len(val_masses) >= 2:
+                e_eff = 0.70
                 discount = 1.0 / (1.0 + 2.2 * e_eff)
                 alpha_map[_KEY_UNKNOWN] += 0.40 * e_eff
                 for vk in list(val_masses.keys()):
@@ -903,6 +910,7 @@ def _compute_belief_state(
         target_doc_ids=tuple(sorted(target_supporting_doc_ids)),
         bridge_doc_ids=tuple(sorted(bridge_doc_ids_set)),
         conflict_doc_ids=tuple(sorted(conflict_doc_ids_set)),
+        has_tied_link_conflict=bool(has_tied_link_conflict),
     )
 
 
@@ -1037,6 +1045,11 @@ def _generate_generic_queries(
             out.append(
                 (v_key, f"{w.entity} {w.predicate} measurement update".strip(), True)
             )
+        if state.has_tied_link_conflict:
+            for e in parsed_q.question_entities:
+                l_key = f"link_corrob:{e}"
+                if l_key not in queried_keys:
+                    out.append((l_key, f"{e}", True))
 
     for b in state.unexplored_bridges:
         b_key = f"bridge:{b}"
@@ -1254,6 +1267,7 @@ def _evaluate_episode(
         best_candidate=final_state.best_candidate,
         candidate_matches_gold=bool(cand_ok),
         wrong_answered=bool(wrong_answered),
+        query_metadata=dict(query.metadata),
         trace=trace,
     )
 
