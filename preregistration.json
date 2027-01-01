@@ -1,6 +1,6 @@
 {
-  "protocol_version": "v0.12.0",
-  "created_utc": "2027-01-01T21:10:27.371816+00:00",
+  "protocol_version": "v0.13.0",
+  "created_utc": "2027-01-01T21:42:38.938832+00:00",
   "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
   "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
   "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
@@ -10,9 +10,9 @@
   "external_sealed_r10_sha256": "978ee94f2bdfff9185685a683e7eada9f3bb6a6c97f8cabd5acebf49a56a6a3c",
   "tuning_procedure": "Single unified dev-split optimizer applied identically to every gated policy: on DEV seeds 0..N-1 (budget=1200), choose the median of the threshold plateau on each method's native uncertainty score (METHOD_GATE_SCORE) maximizing dev calibrated accuracy when abstaining iff best_candidate is None or score > t. Frozen before heldout and heldout2.",
   "dev_tuning_archive": "runs_dev_tuning.jsonl.gz",
-  "dev_tuning_archive_bytes": 231323,
-  "dev_tuning_archive_sha256": "522bef7f8bb35838f8592127068ad722e943567f1bf4ae09ebfdacfca19042df",
-  "dev_tuning_jsonl_sha256": "808774391fca3638b8ddf6934d02f209050848b457ded5ecca4334bd3be04f2c",
+  "dev_tuning_archive_bytes": 231000,
+  "dev_tuning_archive_sha256": "a8fb4718cdeb2acfaba554f4c05dc8b446eda2308ac3644c5fdbf02b80336228",
+  "dev_tuning_jsonl_sha256": "b2b81f15b7a9d6b081fbc4313ebd56a54b3b756641c4bd969dcb4f7bc0e66622",
   "seeds_per_split": 30,
   "queries_per_seed": 4,
   "max_steps": 5,
@@ -108,13 +108,13 @@
   ],
   "thresholds": {
     "abstain_thresholds": {
-      "shortest_first_rag": 0.34737,
-      "entropy_only_rag": 1.49896,
-      "mind_uncertainty_rag": 1.27283,
-      "logtoku_dirichlet_rag": 0.36969,
-      "committee_disagreement_rag": 0.36928,
-      "committee_plus_sheaf": 0.36867,
-      "fisher_rao_retrieval_rag": 0.36969,
+      "shortest_first_rag": 0.34631,
+      "entropy_only_rag": 1.32859,
+      "mind_uncertainty_rag": 1.27271,
+      "logtoku_dirichlet_rag": 0.37365,
+      "committee_disagreement_rag": 0.36962,
+      "committee_plus_sheaf": 0.36936,
+      "fisher_rao_retrieval_rag": 0.37365,
       "gehc_nlp_belief_shift": 0.29032,
       "c_q_no_cost": 0.32154,
       "c_q_hybrid_curiosity": 0.32206
@@ -133,38 +133,38 @@
   "dev_tuning_diagnostics": {
     "shortest_first_rag": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.34737,
+      "tuned_threshold": 0.34631,
       "dev_calibrated_acc": 0.2816666666666667
     },
     "entropy_only_rag": {
       "score_key": "final_total_entropy",
-      "tuned_threshold": 1.49896,
-      "dev_calibrated_acc": 0.9033333333333333
+      "tuned_threshold": 1.32859,
+      "dev_calibrated_acc": 0.8983333333333333
     },
     "mind_uncertainty_rag": {
       "score_key": "final_total_entropy",
-      "tuned_threshold": 1.27283,
-      "dev_calibrated_acc": 0.8783333333333333
+      "tuned_threshold": 1.27271,
+      "dev_calibrated_acc": 0.875
     },
     "logtoku_dirichlet_rag": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.36969,
-      "dev_calibrated_acc": 0.8966666666666666
+      "tuned_threshold": 0.37365,
+      "dev_calibrated_acc": 0.8916666666666667
     },
     "committee_disagreement_rag": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.36928,
-      "dev_calibrated_acc": 0.8566666666666667
+      "tuned_threshold": 0.36962,
+      "dev_calibrated_acc": 0.8533333333333334
     },
     "committee_plus_sheaf": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.36867,
-      "dev_calibrated_acc": 0.8416666666666667
+      "tuned_threshold": 0.36936,
+      "dev_calibrated_acc": 0.8383333333333334
     },
     "fisher_rao_retrieval_rag": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.36969,
-      "dev_calibrated_acc": 0.9033333333333333
+      "tuned_threshold": 0.37365,
+      "dev_calibrated_acc": 0.8983333333333333
     },
     "gehc_nlp_belief_shift": {
       "score_key": "final_epistemic",

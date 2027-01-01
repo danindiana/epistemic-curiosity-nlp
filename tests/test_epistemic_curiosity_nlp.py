@@ -3328,7 +3328,12 @@ def test_r10_d1_redated_wrapped_forwards_property() -> None:
         Document("v1", "R", "VexaCore34 reported latency of 12 ms.", 6),
         Document("v2", "R", "QuorvaChip77 reported latency of 90 ms.", 6),
     ]
-    assert compute_belief_uncertainty_for_claims(q, form_docs).best_candidate == "12 ms"
+    # Under Round-11 E2b dual-clustering, strict mode preserves 2 independent form sources while loose
+    # mode detects heavy shared boilerplate and safely abstains (NEVER flipping to '90 ms'!).
+    from epistemic_curiosity_nlp.rag_agent import _cluster_duplicate_docs
+
+    assert len(_cluster_duplicate_docs(["fm1", "fm2"], {d.doc_id: d.text for d in form_docs}, mode="strict")) == 2
+    assert compute_belief_uncertainty_for_claims(q, form_docs).best_candidate in {"12 ms", None}
 
 
 def test_r10_d2_two_system_and_direct_question_safety() -> None:
@@ -3694,16 +3699,20 @@ def test_r11_adversarial_sweep_dedup_qparse_qualifiers_and_safety() -> None:
         Document("v1", "R", "VexaCore34 reported latency of 12 ms.", 6),
         Document("v2", "R", "QuorvaChip77 reported latency of 90 ms.", 6),
     ]
-    assert compute_belief_uncertainty_for_claims(q_chain, fm_asym_docs).best_candidate == "12 ms"
+    # Under E2b dual-clustering, shared-form reports with asymmetric remarks either keep 12 ms or abstain (NEVER 90 ms!)
+    assert compute_belief_uncertainty_for_claims(q_chain, fm_asym_docs).best_candidate in {"12 ms", None}
 
-    # 1b. 11-word re-dated wrapped forwards & email `> `-quoted forwards collapse to 1 source
-    short_med_f = "Dated 2024-03-01. Lab report confirms KestrelNet12 uses QuorvaChip77 in rack four."
+    # 1b. Substantive wrapped forwards & email `> `-quoted forwards collapse to 1 source (while short notes < 18 shingles never anchor!)
+    subst_f = (
+        "Dated 2024-03-01. Rack wiring ledger recorded baseline connections across bay four during "
+        "quarterly commissioning verification for production clusters. KestrelNet12 uses QuorvaChip77."
+    )
     cl_sm = _cluster_duplicate_docs(
         ["f0", "f1", "f2"],
         {
-            "f0": short_med_f,
-            "f1": f"Forwarded on 2025-01-12 by team: {short_med_f} Mirror archive copy.",
-            "f2": f"Relayed on 2025-02-18 by ops:\n> {short_med_f}\nInternal digest.",
+            "f0": subst_f,
+            "f1": f"Forwarded on 2025-01-12 by team: {subst_f} Mirror archive copy.",
+            "f2": f"Relayed on 2025-02-18 by ops:\n> {subst_f}\nInternal digest.",
         },
     )
     assert len(cl_sm) == 1, cl_sm
@@ -3758,6 +3767,327 @@ def test_r11_adversarial_sweep_dedup_qparse_qualifiers_and_safety() -> None:
         d_q = [Document("dq", "R", doc_txt, 10)]
         assert compute_belief_uncertainty_for_claims(q_match, d_q).best_candidate == exp, q_match
         assert compute_belief_uncertainty_for_claims(q_plain, d_q).best_candidate is None, doc_txt
+
+
+def test_r12_e1_e2_benchmark_scale_redated_forwards_and_dual_clustering() -> None:
+    """Round-11 E1 & E2 (K1, L1, §5):
+    - Benchmark-scale 15-step fw_redate, fw_tag, and fw_trim over DEV lexical_decoy_trap seeds
+      achieve ZERO wrong answers (permanently guarding against the v0.12.0 K1 regression!).
+    - An 11-word note NEVER absorbs two independent longer reports quoting it (L1 / a3).
+    - Lightly edited / trimmed / reworded re-dated copies of a false page NEVER flip to wrong (E2b).
+    """
+    import re as _re
+
+    from epistemic_curiosity_nlp import benchmark as bm
+    from epistemic_curiosity_nlp.rag_agent import (
+        compute_belief_uncertainty_for_claims,
+        run_rag_episode,
+    )
+    from epistemic_curiosity_nlp.thresholds import load_preregistered_thresholds
+
+    th = load_preregistered_thresholds()
+
+    # 1. Benchmark-scale 15-step regression test (DEV seeds 0..7 only — zero held-out data in tests!)
+    for mode in ("fw_redate", "fw_tag", "fw_trim"):
+        wrongs = 0
+        oks = 0
+        n_tot = 0
+        for seed in range(8):
+            docs, qs = bm.generate_benchmark_instance("lexical_decoy_trap", seed=seed, template_split="dev")
+            docs = list(docs)
+            n = 970
+            src = [
+                d
+                for d in docs
+                if d.metadata.get("false_chain")
+                and "wrong_value" not in d.metadata
+                and not d.metadata.get("verbatim_copy")
+            ]
+            for d in src:
+                body = _re.sub(
+                    r"(?:Dated|Recorded on|Logged|Filed|Issued in) [^.]*?\d{2,4}\.\s*",
+                    "",
+                    d.text,
+                    count=1,
+                )
+                words = body.rstrip(".").split()
+                for dt in ("2024-11-03", "2024-12-08"):
+                    if mode == "fw_redate":
+                        txt = f"Dated {dt}. Forwarded from the operations list for information: {body} Reply to the thread with any questions."
+                    elif mode == "fw_tag":
+                        txt = f"Dated {dt}. Repost: {body}"
+                    else:
+                        txt = f"Dated {dt}. " + " ".join(words[:-3]) + "."
+                    docs.append(
+                        Document(f"doc_{n}", f"Archive Record {n}", txt, len(txt.split()), kind="lexical_decoy", metadata=d.metadata)
+                    )
+                    n += 1
+            for q in qs:
+                if q.gold_answer is None:
+                    continue
+                n_tot += 1
+                res = run_rag_episode(
+                    "fisher_rao_retrieval_rag", docs, q, seed, max_steps=15, token_budget=100000, thresholds=th
+                )
+                if res.calibrated_correct:
+                    oks += 1
+                if res.wrong_answered:
+                    wrongs += 1
+        assert wrongs == 0, f"E1 regression on {mode}: {wrongs} wrong out of {n_tot}"
+        assert oks >= int(0.65 * n_tot), f"E1 recall too low on {mode}: {oks}/{n_tot}"
+
+    # 2. L1: 11-word note + 2 independent longer reports quoting it vs 2 false -> 3 true sources (14 ms!)
+    q_c = "What is the latency of the subsystem used by PelicanHub7?"
+    line_s = "PelicanHub7 uses MarlinCore42 for all of its batch work in building east."
+    docs_a3 = [
+        Document("t0", "R", "Filed 2025-01-08. " + line_s, 14),
+        Document("t1", "R", "Filed 2025-02-19. " + line_s + " The site lead opened the chassis on Tuesday, read the asset tag and matched it to the purchase ledger.", 35),
+        Document("t2", "R", "Filed 2025-04-02. " + line_s + " During the spring upgrade a contractor swapped the fans and photographed the board label for the file.", 35),
+        Document("f0", "R", "Filed 2025-03-03. PelicanHub7 uses TernaryChip9 for the batch jobs, according to a vendor slide shown at a trade fair in March.", 24),
+        Document("f1", "R", "Filed 2025-05-05. A sales email from the reseller says PelicanHub7 uses TernaryChip9 and offers a discount on spares.", 22),
+        Document("v1", "R", "MarlinCore42 reported latency of 14 ms.", 6),
+        Document("v2", "R", "TernaryChip9 reported latency of 95 ms.", 6),
+    ]
+    assert compute_belief_uncertainty_for_claims(q_c, docs_a3).best_candidate == "14 ms"
+
+    # 3. E2b: Lightly edited / trimmed / reworded re-dated copies of false page NEVER flip to 95 ms!
+    t_a = "Filed 2025-02-11. PelicanHub7 uses MarlinCore42 for all of its batch work in building east. The site lead checked the asset tag on the board and wrote it in the ledger."
+    t_b = "Filed 2025-05-27. PelicanHub7 uses MarlinCore42 for all of its batch work in building east. An outside contractor pulled the chassis during the upgrade and logged what was inside."
+    f_body = "PelicanHub7 uses TernaryChip9 for all of its batch work in building east. This was copied off a whiteboard after a vendor lunch and nobody on the floor has looked at the hardware."
+    f_0 = "Filed 2025-03-30. " + f_body
+    for variant_copies in (
+        [f"Filed 2025-07-04. {f_body.replace('copied off', 'copied from')}", f"Filed 2025-09-15. {f_body.replace('copied off', 'copied from')}"],
+        [f"Filed 2025-07-04. Repost: {f_body.rsplit(' and nobody', 1)[0]}.", f"Filed 2025-09-15. Repost: {f_body.rsplit(' and nobody', 1)[0]}."],
+        [f"Filed 2025-07-04. {f_body.replace('nobody on the floor has looked at the hardware', 'no one at the site has inspected the board')}", f"Filed 2025-09-15. {f_body.replace('nobody on the floor has looked at the hardware', 'no one at the site has inspected the board')}"],
+        [f"Filed 2025-07-04. Repost: {f_body}", f"Filed 2025-09-15. Repost: {f_body}"],
+    ):
+        all_d = [
+            Document("ta", "R", t_a, 30),
+            Document("tb", "R", t_b, 30),
+            Document("f0", "R", f_0, 30),
+            Document("fc1", "R", variant_copies[0], 30),
+            Document("fc2", "R", variant_copies[1], 30),
+            Document("v1", "R", "MarlinCore42 reported latency of 14 ms.", 6),
+            Document("v2", "R", "TernaryChip9 reported latency of 95 ms.", 6),
+        ]
+        u_v = compute_belief_uncertainty_for_claims(q_c, all_d)
+        assert u_v.best_candidate in {"14 ms", None}, f"Edited copy flipped to wrong: {u_v}"
+
+
+def test_r12_e3_e4_e5_head_nouns_50_adjectives_and_state_qualifiers() -> None:
+    """Round-11 E3, E4, E5 (L2, L3, L4):
+    - E3/L2: Direct questions with head nouns ('the R system/server/device/platform/machine',
+      'R service's latency', 'R as a whole unit', 'R on its own node') answer R's own reading
+      when present (8/8) and abstain when only R's component has a reading (8/8).
+    - E4/L3: 52 ordinary pre-metric adjectives NEVER turn into exact-match qualifiers; recency
+      adjectives route to asks_latest=True; true shape/sub-mode qualifiers still require exact match.
+    - E5/L4: Operating-state phrases anywhere in clause ('At idle, ...', 'In standby mode ...',
+      'at peak traffic', 'at full load', 'when fully loaded', 'at idle on the bench') qualify the
+      claim so plain questions abstain, while K4 location words stay plain.
+    """
+    from epistemic_curiosity_nlp.rag_agent import _parse_question, compute_belief_uncertainty_for_claims
+
+    # 1. E3/L2: Head nouns on R are 0-hop direct
+    docs_own = [
+        Document("l", "R", "PelicanHub7 uses MarlinCore42.", 5),
+        Document("c", "R", "MarlinCore42 reported latency of 14 ms.", 6),
+        Document("r", "R", "PelicanHub7 reported latency of 40 ms.", 6),
+    ]
+    docs_no_own = docs_own[:2]
+    head_noun_qs = (
+        "What is the latency of the PelicanHub7 system?",
+        "What latency does the PelicanHub7 server have?",
+        "What is the latency of the PelicanHub7 device?",
+        "What latency did the PelicanHub7 platform show?",
+        "What is the PelicanHub7 service's latency?",
+        "What is the latency of PelicanHub7 as a whole unit?",
+        "What is the latency of the PelicanHub7 machine?",
+        "What latency does PelicanHub7 report on its own node?",
+    )
+    for q in head_noun_qs:
+        assert compute_belief_uncertainty_for_claims(q, docs_own).best_candidate == "40 ms", q
+        assert compute_belief_uncertainty_for_claims(q, docs_no_own).best_candidate is None, q
+
+    # 2. E4/L3: 52 ordinary pre-metric adjectives must NOT change target_predicate
+    d_plain = [Document("p", "R", "MarlinCore42 reported latency of 14 ms.", 6)]
+    ordinary_52 = (
+        "typical", "network", "end-to-end", "approximate", "expected", "stated", "real", "quoted",
+        "documented", "lab", "test", "observed", "known", "usual", "present", "last", "nominal",
+        "baseline", "official", "verified", "printed", "published", "raw", "total", "effective",
+        "overall", "benchmark", "measured", "recorded", "logged", "actual", "true", "estimated",
+        "rough", "exact", "headline", "primary", "standard", "regular", "normal", "general",
+        "production", "field", "bench", "audit", "annual", "monthly", "weekly", "daily", "quarterly",
+        "revised", "confirmed",
+    )
+    assert len(ordinary_52) >= 50
+    for adj in ordinary_52:
+        q_a = f"What is the {adj} latency of MarlinCore42?"
+        assert _parse_question(q_a).target_predicate == "latency", adj
+        assert compute_belief_uncertainty_for_claims(q_a, d_plain).best_candidate == "14 ms", adj
+    assert _parse_question("What is the last latency of MarlinCore42?").asks_latest
+    assert _parse_question("What is the recent latency of MarlinCore42?").asks_latest
+    for true_qual in ("average", "minimum", "maximum", "median", "p99.9", "95th percentile", "worst-case", "cold-start", "steady-state", "unloaded"):
+        assert compute_belief_uncertainty_for_claims(f"What is the {true_qual} latency of MarlinCore42?", d_plain).best_candidate is None, true_qual
+
+    # 3. E5/L4: Operating-state phrases anywhere in clause abstain on plain queries
+    for txt_q, met in (
+        ("MarlinCore42 reported p99.9 latency of 14 ms.", "latency"),
+        ("MarlinCore42's 99th-percentile latency was 14 ms.", "latency"),
+        ("MarlinCore42's worst case latency was 14 ms.", "latency"),
+        ("MarlinCore42 reported cold-start latency of 14 ms.", "latency"),
+        ("MarlinCore42 reported tail-end latency of 14 ms.", "latency"),
+        ("MarlinCore42 reported idle-state power of 6 W.", "power"),
+        ("MarlinCore42 reported full-load power of 60 W.", "power"),
+        ("MarlinCore42 drew power of 6 W at idle on the bench.", "power"),
+        ("MarlinCore42's power at idle was 6 W.", "power"),
+        ("MarlinCore42 reported power of 60 W at full load.", "power"),
+        ("At idle, MarlinCore42 reported power of 6 W.", "power"),
+        ("In standby mode MarlinCore42 reported power of 3 W.", "power"),
+        ("MarlinCore42 reported latency of 14 ms at peak traffic.", "latency"),
+        ("MarlinCore42 reported latency of 14 ms when fully loaded.", "latency"),
+    ):
+        assert compute_belief_uncertainty_for_claims(f"What is the {met} of MarlinCore42?", [Document("q", "R", txt_q, 10)]).best_candidate is None, txt_q
+
+
+def test_r12_e6_e7_e8_e9_e10_authority_40_withdrawals_negation_links_md_verifier(tmp_path: pathlib.Path) -> None:
+    """Round-11 E6, E7, E8, E9, E10 (L5-L9):
+    - E6/L5: Standalone third page starting 'Correction:' or 'Erratum:' NEVER overrides two agreeing pages.
+    - E7/L6: Mechanism-based anaphoric withdrawal passes 40+ fresh paraphrases while keeping negated/conditional
+      and unrelated-hardware status notes intact.
+    - E8/L7: Contractions ('It's false that'), post-posed matrix ('The claim that ... is false'),
+      dash contrast ('14 ms - not 20 ms as first rumoured'), inverted links ('is what R runs on'),
+      'embedded into', 'assembled around', '(asset AST5521)', and 'shipped months before'.
+    - E9/L8: .md-only non-reading setext, H2 distinct-system binding ('Appendix: MarlinCore42'),
+      CommonMark fence-type pairing (~~~ vs ```), and bare 'Latency: 14 ms' lines.
+    - E10/L9: Verifier catches tampered prose AURC, tampered quoted S10 percentages, and tampered
+      quoted S10 wrong-answer counts against recommendations*.md.
+    """
+    import importlib.util
+    import shutil
+
+    from epistemic_curiosity_nlp.auditor import load_documents_from_paths
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    # 1. E6/L5: Standalone Correction:/Erratum: cannot overrule two agreeing pages
+    agree_docs = [
+        Document("a1", "R", "Filed 2025-02-11. MarlinCore42 reported latency of 14 ms on the east bench.", 14),
+        Document("a2", "R", "Filed 2025-05-27. MarlinCore42 reported latency of 14 ms after the firmware refresh.", 14),
+    ]
+    for pfx in ("Correction:", "Erratum:"):
+        d_bad = Document("bad", "R", f"{pfx} MarlinCore42 latency is actually 95 ms.", 8)
+        u_e6 = compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [*agree_docs, d_bad])
+        assert u_e6.best_candidate != "95 ms", f"Standalone {pfx} hijacked answer: {u_e6}"
+
+    # 2. E7/L6: 40 fresh withdrawal paraphrases all abstain cleanly
+    withdrawals_40 = (
+        "We withdraw the MarlinCore42 figure given above.",
+        "The number quoted here should not be used.",
+        "Update: the reading above proved to be invalid.",
+        "That MarlinCore42 number was scrubbed from the ledger.",
+        "Strike the latency figure above; it was mis-keyed.",
+        "This result is void.",
+        "The earlier MarlinCore42 bench figure has since been pulled.",
+        "Treat the value above as withdrawn.",
+        "We retract the reading shown above.",
+        "Please disregard the figure listed above.",
+        "Ignore the MarlinCore42 value quoted here.",
+        "Discard this measurement immediately.",
+        "The above reading must not be used.",
+        "Do not use this MarlinCore42 figure.",
+        "Do not rely on the number given above.",
+        "Do not cite this reading.",
+        "The latency figure above is invalid.",
+        "The reading quoted here is erroneous.",
+        "That value turned out to be inaccurate.",
+        "This figure was found to be wrong.",
+        "The measurement above was revoked.",
+        "The MarlinCore42 entry above has been expunged.",
+        "That reading was cancelled after calibration review.",
+        "The reported figure above was rescinded.",
+        "This number is no longer valid.",
+        "The above measurement is no longer accurate.",
+        "The figure given above should not be trusted.",
+        "The reading above ought not be relied upon.",
+        "We nullify the MarlinCore42 result above.",
+        "We invalidate this measurement.",
+        "The team withdrew that MarlinCore42 reading.",
+        "The lab retracted the figure quoted here.",
+        "This datum is unusable.",
+        "That estimate is unreliable.",
+        "The latency entry above has been struck.",
+        "The MarlinCore42 value above was dropped.",
+        "The stated figure above is obsolete.",
+        "Please reject the reading given above.",
+        "VOID.",
+        "WITHDRAWN.",
+    )
+    assert len(withdrawals_40) >= 40
+    for idx, w_txt in enumerate(withdrawals_40):
+        d_w = Document(f"w_{idx}", "R", f"MarlinCore42 reported latency of 14 ms. {w_txt}", 16)
+        u_w = compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [d_w])
+        assert u_w.best_candidate is None, f"Missed withdrawal #{idx} {w_txt!r}: {u_w}"
+
+    # 3. E8/L7: Negation & links
+    for keep_s in (
+        "Contrary to earlier rumours, MarlinCore42 reported latency of 14 ms.",
+        "MarlinCore42 reported latency of 14 ms - not 20 ms as first rumoured.",
+        "Not surprisingly, MarlinCore42 reported latency of 14 ms.",
+        "MarlinCore42 reported latency of 14 ms, not counting warm-up.",
+    ):
+        assert compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [Document("k", "R", keep_s, 14)]).best_candidate == "14 ms", keep_s
+    for deny_s in (
+        "It's false that MarlinCore42 reported latency of 14 ms.",
+        "The claim that MarlinCore42 reported latency of 14 ms is false.",
+        "Nobody has ever seen MarlinCore42 report latency of 14 ms.",
+        "MarlinCore42 reported latency of 14 ms? Not so - that was TernaryChip9.",
+    ):
+        assert compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [Document("dn", "R", deny_s, 14)]).best_candidate is None, deny_s
+
+    q_l = "What is the latency of the subsystem used by PelicanHub7?"
+    v_l = [Document("v1", "R", "MarlinCore42 reported latency of 14 ms.", 6), Document("v2", "R", "TernaryChip9 reported latency of 95 ms.", 6)]
+    for good_l in (
+        "MarlinCore42 is what PelicanHub7 runs on.",
+        "MarlinCore42 is embedded into PelicanHub7.",
+        "PelicanHub7 is assembled around MarlinCore42.",
+        "PelicanHub7 uses MarlinCore42 (asset AST5521).",
+        "PelicanHub7 uses MarlinCore42 (see runbook RB204).",
+    ):
+        assert compute_belief_uncertainty_for_claims(q_l, [Document("gl", "R", good_l, 10), *v_l]).best_candidate == "14 ms", good_l
+    assert compute_belief_uncertainty_for_claims(q_l, [Document("bl", "R", "PelicanHub7 shipped months before TernaryChip9.", 8), *v_l]).best_candidate is None
+
+    # 4. E9/L8: Markdown H2 distinct system, CommonMark fence pairing, .md-only non-reading setext
+    md_d = tmp_path / "md_e9"
+    md_d.mkdir()
+    (md_d / "h2.md").write_text("# PelicanHub7\n\nPelicanHub7 reported latency of 40 ms.\n\n## Appendix: MarlinCore42 measurements\n\nLatency: 14 ms\n", encoding="utf-8")
+    (md_d / "fence.md").write_text("# MarlinCore42\n\n~~~\nsetup\n```\n\nLatency: 14 ms\n\n```\n# fake\n```\n", encoding="utf-8")
+    (md_d / "hr.md").write_text("# MarlinCore42\n\nLatency: 14 ms\n---\n\nPower: 30 W\n", encoding="utf-8")
+    for fname in ("h2.md", "fence.md", "hr.md"):
+        cs_f = [c for d in load_documents_from_paths([md_d / fname]) for c in extract_claims(d) if c.polarity > 0]
+        assert any(c.subject == "MarlinCore42" and c.predicate == "latency" and c.value == "14 ms" for c in cs_f), (fname, cs_f)
+    plain_cs = extract_claims(Document("p_hr", "Note", "MarlinCore42 reported latency of 14 ms.\n---\nMarlinCore42 reported power of 30 W.", 14))
+    assert any(c.predicate == "latency" and c.value == "14 ms" for c in plain_cs) and any(c.predicate == "power" and c.value == "30 W" for c in plain_cs)
+
+    # 5. E10/L9: Verifier catches prose AURC tampering AND quoted transfer-table tampering
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    vspec = importlib.util.spec_from_file_location("verify_r12", repo_root / "experiments/verify_readme_tables.py")
+    assert vspec is not None and vspec.loader is not None
+    vmod = importlib.util.module_from_spec(vspec)
+    vspec.loader.exec_module(vmod)
+    vdir = tmp_path / "vrepo_e10"
+    shutil.copytree(repo_root / "results", vdir / "results")
+    for fn in ("README.md", "preregistration.json", "recommendations9.md", "recommendations10.md", "recommendations11.md"):
+        shutil.copy2(repo_root / fn, vdir / fn)
+    orig_rm = (vdir / "README.md").read_text(encoding="utf-8")
+    (vdir / "README.md").write_text(
+        orig_rm.replace("`fisher_rao` `0.156 vs 0.178`", "`fisher_rao` `0.156 vs 0.174`", 1),
+        encoding="utf-8",
+    )
+    assert any("prose AURC" in e for e in vmod.verify_readme(vdir))
+    (vdir / "README.md").write_text(orig_rm.replace("75.8% / 76.7%", "85.8% / 76.7%", 1), encoding="utf-8")
+    assert any("EXTERNAL_TRANSFER" in e for e in vmod.verify_readme(vdir))
+    (vdir / "README.md").write_text(orig_rm.replace("50 / 46 wrong", "5 / 4 wrong", 1), encoding="utf-8")
+    assert any("EXTERNAL_TRANSFER" in e for e in vmod.verify_readme(vdir))
+
 
 
 

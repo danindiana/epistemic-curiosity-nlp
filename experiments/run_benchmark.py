@@ -339,7 +339,7 @@ def main() -> None:
 
         frozen_th = PolicyThresholds(abstain_thresholds=abstain_map)
         prereg_payload = {
-            "protocol_version": "v0.12.0",
+            "protocol_version": "v0.13.0",
             "created_utc": started_utc,
             "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
             "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
@@ -506,7 +506,7 @@ def main() -> None:
 
     # Round-9 C2: Build and write results/heldout_run.log directly from this run, then hash it in manifest.json!
     log_lines: list[str] = [
-        f"=== V0.12.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===",
+        f"=== V0.13.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===",
         f"  Git SHA: {git_meta['git_sha']} (dirty={git_meta['git_dirty']}) | Prereg SHA-256: {frozen_th.prereg_sha256}",
         f"  Total primary RAG episodes: {total_episodes} (dev + heldout + heldout2, + 3 matched-budget sweeps)",
     ]
@@ -550,7 +550,7 @@ def main() -> None:
     log_sha256 = hashlib.sha256(log_path.read_bytes()).hexdigest()
 
     manifest = {
-        "protocol_version": "v0.12.0",
+        "protocol_version": "v0.13.0",
         "started_utc": started_utc,
         "finished_utc": finished_utc,
         "git": git_meta,

@@ -511,6 +511,85 @@ def verify_readme(repo_root: pathlib.Path) -> list[str]:
                 if ln.lstrip().startswith("|"):
                     errors.append(f"STRAY Markdown table row found outside AUTO blocks in results section: {ln[:60]!r}")
                     break
+            # Round-11 E10 (L9): Verify prose within-policy AURC pairs (`0.XXX vs 0.YYY`) and
+            # `Wrong All X / Y` citations in Results prose directly against aggregated_summary.json!
+            fr_ho_t2 = summary.get("eu_vs_h_ablation", {}).get("fisher_rao_retrieval_rag", {})
+            fr_h2_t2 = summary.get("eu_vs_h_ablation_heldout2", {}).get("fisher_rao_retrieval_rag", {})
+            valid_aurc_pairs: set[tuple[str, str]] = set()
+            for t2_d in (fr_ho_t2, fr_h2_t2):
+                if "within_aurc_eu" in t2_d and "within_aurc_h" in t2_d:
+                    valid_aurc_pairs.add(
+                        (f"{float(t2_d['within_aurc_eu']):.3f}", f"{float(t2_d['within_aurc_h']):.3f}")
+                    )
+            for am in re.finditer(r"`?(\d\.\d{3})\s+vs\s+(\d\.\d{3})`?", chunk):
+                # Exempt explicitly noted fixed_topk_cosine exception (`0.825 vs 0.828`)
+                ctx_before = chunk[max(0, am.start() - 60) : am.start()].lower()
+                if "fixed_topk" in ctx_before:
+                    continue
+                if valid_aurc_pairs and (am.group(1), am.group(2)) not in valid_aurc_pairs:
+                    errors.append(
+                        f"MISMATCH prose AURC pair '{am.group(1)} vs {am.group(2)}' differs from JSON {sorted(valid_aurc_pairs)}."
+                    )
+            fr_ho_w = summary.get("heldout", {}).get("overall_by_method", {}).get("fisher_rao_retrieval_rag", {}).get("n_wrong_answered")
+            fr_h2_w = summary.get("heldout2", {}).get("overall_by_method", {}).get("fisher_rao_retrieval_rag", {}).get("n_wrong_answered")
+            if fr_ho_w is not None and fr_h2_w is not None:
+                for wm in re.finditer(r"Wrong\s+All\s+(\d+)\s*/\s*(\d+)", chunk):
+                    if int(wm.group(1)) != int(fr_ho_w) or int(wm.group(2)) != int(fr_h2_w):
+                        errors.append(
+                            f"MISMATCH prose 'Wrong All {wm.group(1)} / {wm.group(2)}' differs from JSON ({fr_ho_w} / {fr_h2_w})."
+                        )
+
+        # Round-11 E10 (L9): Verify quoted External Transfer table cells against cited recommendations*.md!
+        if ext_s >= 0 and ext_e > ext_s:
+            ext_block = readme[ext_s:ext_e]
+            rec_texts = [
+                p.read_text(encoding="utf-8", errors="replace")
+                for p in sorted(repo_root.glob("recommendations*.md"))
+            ]
+            if rec_texts:
+                rec_blob = "\n".join(rec_texts)
+                for row_ln in ext_block.splitlines():
+                    if not row_ln.lstrip().startswith("|") or ":---" in row_ln or "Evaluation Family" in row_ln:
+                        continue
+                    cells = [c.strip() for c in row_ln.strip().strip("|").split("|")]
+                    if len(cells) < 3:
+                        continue
+                    # Column 1 (Current in-repo row) checked against JSON; Columns 2+ checked against recommendations*.md
+                    if "In-repo templates" in cells[0]:
+                        ho_m = summary.get("heldout", {}).get("overall_by_method", {}).get("fisher_rao_retrieval_rag", {})
+                        h2_m = summary.get("heldout2", {}).get("overall_by_method", {}).get("fisher_rao_retrieval_rag", {})
+                        if ho_m and h2_m:
+                            exp_in = f"{100 * float(ho_m['calibrated_acc']['mean']):.1f}% / {100 * float(h2_m['calibrated_acc']['mean']):.1f}%"
+                            if exp_in not in cells[1]:
+                                errors.append(f"MISMATCH EXTERNAL_TRANSFER current in-repo cell {cells[1]!r} != {exp_in!r}.")
+                        continue
+                    for q_cell in cells[2:]:
+                        pct_pairs = list(re.finditer(r"(\d{2}\.\d)%\s*/\s*(\d{2}\.\d)%", q_cell))
+                        wrong_pairs = list(re.finditer(r"(\d+)\s*/\s*(\d+)\s*wrong", q_cell))
+                        for pm in pct_pairs:
+                            p1, p2 = pm.group(1), pm.group(2)
+                            matched_lines = [
+                                rln
+                                for rln in rec_blob.splitlines()
+                                if re.search(rf"\b{re.escape(p1)}\b[^\n]{{0,35}}\b{re.escape(p2)}\b", rln)
+                            ]
+                            if not matched_lines:
+                                errors.append(
+                                    f"MISMATCH EXTERNAL_TRANSFER quoted pair '{p1}% / {p2}%' not found in recommendations*.md."
+                                )
+                            elif wrong_pairs:
+                                w1, w2 = wrong_pairs[0].group(1), wrong_pairs[0].group(2)
+                                if not any(
+                                    (
+                                        re.search(rf"/{re.escape(w1)}\)[^\n]{{0,45}}/{re.escape(w2)}\)", rln)
+                                        or re.search(rf"\b{re.escape(w1)}\s*/\s*{re.escape(w2)}\b", rln)
+                                        or re.search(rf"\b{re.escape(w1)}\s+wrong[^\n]{{0,30}}\b{re.escape(w2)}\s+wrong", rln)
+                                    )
+                                    for rln in matched_lines
+                                ):
+                                    errors.append(
+                                        f"MISMATCH EXTERNAL_TRANSFER quoted wrong counts '{w1} / {w2} wrong' do not match '{p1}% / {p2}%' line in recommendations*.md."
+                                    )
     return errors
 
 

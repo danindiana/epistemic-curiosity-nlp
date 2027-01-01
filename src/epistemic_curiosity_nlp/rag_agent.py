@@ -443,6 +443,8 @@ _SUBMODE_QUALIFIERS: frozenset[str] = frozenset(
         "idle",
         "standby",
         "sleep",
+        "sleeping",
+        "asleep",
         "peak",
         "burst",
         "tail",
@@ -458,9 +460,9 @@ _SUBMODE_QUALIFIERS: frozenset[str] = frozenset(
         "average",
         "avg",
         "mean",
-        "typical",
-        "nominal",
         "sustained",
+        "loaded",
+        "unloaded",
         "read",
         "write",
         "sequential",
@@ -479,12 +481,39 @@ _QUALIFIER_CANON: dict[str, str] = {
     "mean": "average",
     "max": "maximum",
     "min": "minimum",
+    "sleeping": "sleep",
+    "asleep": "sleep",
+    "tail_end": "tail",
+    "idle_state": "idle",
+    "sleep_state": "sleep",
+    "standby_state": "standby",
 }
 _POST_QUALIFIER_Q_RE = re.compile(
     r"\b(?:when|while|at|in|under|during|for)\s+(?:the\s+)?"
-    r"(idle|standby|sleep|peak|burst|tail|cold|warm|hot|active|passive|sustained|read|write|sequential|random)"
+    r"(idle|standby|sleep|sleeping|asleep|peak|burst|tail|cold|warm|hot|active|passive|sustained|loaded|unloaded|read|write|sequential|random)"
     r"(?:\s+(?:mode|state|load|operation|traffic|workloads?))?\b",
     re.IGNORECASE,
+)
+# Round-11 E4 (L3): Positive shape matcher for compound/statistical pre-metric qualifiers
+# (replaces exclusion-based qualifier detection so ordinary adjectives like 'stated', 'quoted',
+# 'documented', 'known', 'last', 'network', 'expected', 'typical' NEVER become exact-match qualifiers!).
+_Q_PRE_QUAL_SHAPE_RE = re.compile(
+    r"\b(?:"
+    r"p\d{2,4}(?:\.\d+)?|"
+    r"(?:worst|best|average|typical|base)[\s-]+case|"
+    r"(?:cold|warm|hot)[\s-]+start|"
+    r"(?:steady|idle|sleep|standby|active)[\s-]+state|"
+    r"(?:full|heavy|light|peak|zero|half|partial|stress)[\s-]+load|"
+    r"tail[\s-]+end"
+    r")$",
+    re.IGNORECASE,
+)
+_RECENCY_PRE_METRIC_RE = re.compile(
+    r"\b(?:latest|last|recent|newest|current|present|updated|fresh|final|most\s+recent)\s*$",
+    re.IGNORECASE,
+)
+_SELF_REF_HEAD_NOUNS: frozenset[str] = frozenset(
+    {"system", "server", "device", "platform", "machine", "service"}
 )
 
 
@@ -909,11 +938,14 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
         }
         _has_comp_before_metric = False
         _is_direct_metric_poss = False
+        # Round-11 E3 (L2): Treat "R's service" / "R's system" / "R's server" directly before a metric
+        # or end-of-phrase as R itself (0-hop), while "R's chip"/"R's board"/"R's subsystem" stay 1-hop!
+        _true_comp_nouns = (_COMPONENT_FALLBACK_NOUNS | _COMPONENT_HEAD_NOUNS) - _SELF_REF_HEAD_NOUNS
         for w_p in after_words:
-            if w_p in _COMPONENT_FALLBACK_NOUNS or w_p in _COMPONENT_HEAD_NOUNS:
+            if w_p in _true_comp_nouns:
                 _has_comp_before_metric = True
                 break
-            if w_p in _direct_metric_nouns:
+            if w_p in _direct_metric_nouns or w_p in _SELF_REF_HEAD_NOUNS:
                 _is_direct_metric_poss = True
                 break
         if after_words and (_has_comp_before_metric or not _is_direct_metric_poss):
@@ -1130,20 +1162,30 @@ def _parse_question(question: str) -> _ParsedQuestion:
             if nxt_w in _COMPOUND_METRIC_HEADS:
                 metric_candidates.append((pm.start(), _UNKNOWN_PRED_TOKEN))
                 continue
-            # Round-10 D4: Check pre-metric modifier immediately before pred (separated by whitespace only,
-            # no punctuation). Handles both known qualifiers ('idle', 'minimum', 'maximum') AND unseen
-            # modifiers ('p999', 'worst-case', '95th percentile', 'steady-state')!
+            # Round-11 E4 (L3): Recognise pre-metric qualifiers BY POSITIVE SHAPE / SUB-MODE (NOT by exclusion!).
+            # Handles percentile codes ('p99.9', 'p999'), ordinal percentiles ('95th percentile', '99th-percentile'),
+            # compound modes ('worst-case', 'cold-start', 'steady-state', 'full-load', 'tail-end'), and known sub-modes
+            # ('idle', 'standby', 'sleep', 'peak', 'burst', 'tail', 'minimum', 'maximum', 'average', 'median', 'unloaded').
+            # Ordinary provenance/descriptive adjectives ('stated', 'quoted', 'documented', 'known', 'last', 'network',
+            # 'expected', 'typical', 'approximate', etc.) NEVER become exact-match qualifiers!
             before_no_sp = before_head.rstrip()
             if before_no_sp and not before_no_sp.endswith((",", ":", ";", "?", "!", ".", "'s")):
-                # Check two-word or hyphenated percentile qualifier ("95th percentile" / "99th-percentile")
+                # 1. Two-word or hyphenated percentile qualifier ("95th percentile" / "99th-percentile")
                 pct_m = re.search(r"\b(\d+(?:st|nd|rd|th))[\s-]+percentile$", before_no_sp)
                 if pct_m is not None:
                     metric_candidates.append((pm.start(), f"{pct_m.group(1)}_percentile_{pred}"))
                     continue
+                # 2. Compound / numeric shape qualifier ("p99.9", "p999", "worst-case", "worst case", "steady-state", "cold-start", "full-load")
+                shape_m = _Q_PRE_QUAL_SHAPE_RE.search(before_no_sp)
+                if shape_m is not None:
+                    q_norm_mod = _canon_qualifier(re.sub(r"[\s.-]+", "_", shape_m.group(0).strip().lower()))
+                    metric_candidates.append((pm.start(), f"{q_norm_mod}_{pred}"))
+                    continue
+                # 3. Single known sub-mode qualifier directly before the metric
                 prev_w_m = re.search(r"([a-z0-9][a-z0-9_.-]*)$", before_no_sp)
                 if prev_w_m is not None:
                     raw_prev = prev_w_m.group(1)
-                    if raw_prev in _SUBMODE_QUALIFIERS:
+                    if raw_prev in _SUBMODE_QUALIFIERS and raw_prev not in ent_lows:
                         q_word = _canon_qualifier(raw_prev)
                         # Only treat min/max as comparison direction if NO other comparison direction word exists!
                         if is_cmp_q and q_word in {"minimum", "maximum"} and not has_other_cmp_dir:
@@ -1151,25 +1193,23 @@ def _parse_question(question: str) -> _ParsedQuestion:
                         else:
                             metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
                         continue
-                    # Unknown modifier before metric (e.g. 'p99.9', 'p999', 'worst-case', 'steady-state', 'loaded')
-                    if raw_prev not in _PLAIN_PRE_METRIC_WORDS and raw_prev not in ent_lows:
-                        q_norm_mod = re.sub(r"[.-]+", "_", raw_prev)
-                        metric_candidates.append((pm.start(), f"{q_norm_mod}_{pred}"))
-                        continue
             # Post-nominal qualifier in 1-entity question ("power when idle", "power in sleep mode",
-            # "latency under heavy load")
+            # "latency under heavy load", "latency during cold start")
             if not is_cmp_q:
-                post_qm = _POST_QUALIFIER_Q_RE.search(after_tail[:48])
-                if post_qm is not None:
-                    q_word = _canon_qualifier(post_qm.group(1))
-                    metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
-                    continue
                 load_qm = re.search(
-                    r"\bunder\s+(heavy|light|full|partial|half|zero|stress|burst|sustained|peak|idle)\s+load\b",
+                    r"\b(?:under|at|during|in)\s+(heavy|light|full|partial|half|zero|stress|burst|sustained|peak|idle)\s+load\b",
                     after_tail[:64],
                 )
                 if load_qm is not None:
                     metric_candidates.append((pm.start(), f"{load_qm.group(1)}_load_{pred}"))
+                    continue
+                if re.search(r"\b(?:during|at|on|in)\s+cold[\s-]+start\b", after_tail[:64]):
+                    metric_candidates.append((pm.start(), f"cold_start_{pred}"))
+                    continue
+                post_qm = _POST_QUALIFIER_Q_RE.search(after_tail[:48])
+                if post_qm is not None:
+                    q_word = _canon_qualifier(post_qm.group(1))
+                    metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
                     continue
             metric_candidates.append((pm.start(), pred))
 
@@ -1229,30 +1269,22 @@ def _parse_question(question: str) -> _ParsedQuestion:
 
     tokens = frozenset(t.lower() for t in _WORD_RE.findall(q_norm) if len(t) > 2)
     asks_latest = bool(
-        re.search(r"\b(?:latest|most\s+recent|newest|current|currently|updated|now)\b", q_low)
+        re.search(
+            r"\b(?:latest|most\s+recent|newest|current|currently|updated|now|fresh(?:est)?)\b|"
+            r"\b(?:last|recent|present)\s+(?:latency|throughput|accuracy|power|memory|bandwidth|reading|figure|value|measurement|result)\b",
+            q_low,
+        )
     )
 
-    # Round-10 D2 / Sweep: Opt-IN uncertain-depth fallback ONLY when:
-    #   (1) Exactly 1 system is named (NEVER on >= 2-system questions / unrecognized comparisons!),
-    #   (2) Structural hop count is 0, AND
-    #   (3) The question explicitly references a component/linked part (ignoring trailing locative
-    #       adjuncts after {root} like "on rack 2", "in bay 3", "on bench 4" so direct 0-hop questions
-    #       NEVER trigger fallback!).
+    # Round-11 E3 (L2): NEVER trigger parse_depth_uncertain from a bare head noun ('the R system',
+    # 'the R server', 'the R device', 'R as a whole unit', 'on its own node'). Only set
+    # parse_depth_uncertain when an explicit free-relative or relational link-verb clause refers
+    # to a linked component of {root} that _count_structural_hops did not count!
     parse_depth_uncertain = False
     if comparison_mode is None and len(entities) == 1 and entities[0] != _NO_ENTITY_TOKEN:
         requested_hops = _count_structural_hops(q_norm, entities[0], target_pred)
         if requested_hops == 0:
             r_esc_d = re.escape(entities[0].lower())
-            # Strip trailing locative prepositional phrases after {root} ("for R on rack 2", "for R in bay 3")
-            # and numbered location labels ("rack 2", "node 1", "bench 4") before checking component nouns.
-            q_for_comp = re.sub(
-                rf"(\b{r_esc_d}\b)\s+(?:on|in|at|inside|within|during|under|across)\s+(?:the\s+)?[a-z0-9\s-]+$",
-                r"\1",
-                q_low.rstrip("?.! "),
-            )
-            q_for_comp = re.sub(r"\b[a-z]+\s+\d+\b", " ", q_for_comp)
-            q_words = set(re.findall(r"[a-z]+", q_for_comp))
-            has_comp_noun = bool(q_words & _COMPONENT_FALLBACK_NOUNS)
             has_free_rel_link = bool(
                 re.search(
                     rf"\b(?:(?:of|for|on|in|from|behind|beneath|under)\s+what|whatever|the\s+one|the\s+thing|that\s+which)\s+(?:[a-z]+\s+){{0,2}}{r_esc_d}\b",
@@ -1263,7 +1295,7 @@ def _parse_question(question: str) -> _ParsedQuestion:
                     q_low,
                 )
             )
-            if has_comp_noun or has_free_rel_link:
+            if has_free_rel_link:
                 parse_depth_uncertain = True
     else:
         requested_hops = 0
@@ -1354,24 +1386,40 @@ def _doc_content_words(text: str) -> frozenset[str]:
     return frozenset(t.lower() for t in _WORD_RE.findall(text) if len(t) > 3 and not t.isdigit())
 
 
+_REPOST_TAG_RE = re.compile(
+    r"^(?:(?:dated|recorded\s+on|logged|filed|issued\s+in|published\s+on)\s+[^.]{0,40}\.\s*)?"
+    r"(?:repost|fwd|forwarded|mirror|copy|relay|re-?sent)\s*:",
+    re.IGNORECASE,
+)
+_LEADING_DATE_CLAUSE_RE = re.compile(
+    r"^(?:dated|recorded\s+on|logged|filed|issued\s+in|published\s+on)\s+[^.]{0,40}\.\s*",
+    re.IGNORECASE,
+)
+
+
 def _cluster_duplicate_docs(
     doc_ids: Sequence[str],
     doc_texts: dict[str, str] | None,
     jaccard_threshold: float = 0.70,
+    *,
+    mode: str = "strict",
 ) -> list[list[str]]:
-    """Order-independent source-counting deduplication (Round-7 A9 / Round-9 C1, J10).
+    """Order-independent source-counting deduplication (Round-7 A9 / Round-9 C1 / Round-11 E1-E2).
 
     MUST ONLY be called on documents asserting the SAME normalized claim or SAME link edge.
-    Explicit short-page policy (C1):
+    Properties (E1 / E2):
       - Exact normalized text duplicates are grouped in O(N) first.
-      - Substantive originals (>= 20 date-stripped 3-shingles) deduplicate same-date wrapped
-        forwards via anchor containment (>= 0.85 against the cluster's shortest anchor), so
-        multiple differently-wrapped forwards of a real report count as 1 source.
-      - Very short pages (< 20 date-stripped 3-shingles, e.g. a one-line note repeating a claim)
-        NEVER act as a forwarding anchor for independent reports; they only merge via strict
-        complete-link matching (all cluster members pairwise duplicate). This guarantees adding
-        a short supporting note can NEVER collapse independent reports or flip a majority!
-      - Differently-dated reports never merge unless date-stripped 3-shingle Jaccard >= 0.90.
+      - Substantive originals (>= 18 date-stripped 3-shingles) deduplicate wrapped/re-dated/
+        trimmed forwards via anchor containment, AND every new cluster member must also have
+        mutual shingle overlap >= 0.55 with ALL existing cluster members (E2a), preventing a
+        short note from gluing two independent longer reports together (L1).
+      - Short notes (< 18 date-stripped 3-shingles) NEVER act as forwarding anchors.
+      - ``mode='strict'`` (default): merges exact, same-date/undated, near-verbatim re-dated
+        (Jaccard >= 0.97), and substantive wrapped/tagged forwards (>= 18 shingles, containment
+        >= 0.85, and >= +3 wrapper shingles / >= 0.98 containment / explicit Repost/Fwd tag).
+      - ``mode='loose'`` (sensitivity check for E2b): additionally merges lightly edited or
+        re-dated copies (date-clause/tag-stripped containment >= 0.78, all-member >= 0.55) so
+        the caller can abstain whenever strict vs. loose source counting picks opposing winners.
       - Shingle-bucket prefiltering keeps 4,000-page inputs sub-second.
     """
     unique_ids = sorted(set(doc_ids))
@@ -1395,8 +1443,10 @@ def _cluster_duplicate_docs(
     norm_map: dict[str, str] = {}
     sh_map: dict[str, frozenset[tuple[str, str, str]]] = {}
     sh_nodate_map: dict[str, frozenset[tuple[str, str, str]]] = {}
+    sh_body_map: dict[str, frozenset[tuple[str, str, str]]] = {}
     cw_map: dict[str, frozenset[str]] = {}
     dt_map: dict[str, str | None] = {}
+    repost_map: dict[str, bool] = {}
 
     for did in rep_ids:
         raw = doc_texts.get(did) or ""
@@ -1404,9 +1454,13 @@ def _cluster_duplicate_docs(
         sh_map[did] = _doc_shingles(raw) if raw else frozenset()
         stripped_d = _strip_date_mentions(raw) if raw else ""
         sh_nodate_map[did] = _doc_shingles(stripped_d) if stripped_d else frozenset()
+        body_clean = _REPOST_TAG_RE.sub("", _LEADING_DATE_CLAUSE_RE.sub("", raw.strip())) if raw else ""
+        body_nodate = _strip_date_mentions(body_clean) if body_clean else ""
+        sh_body_map[did] = _doc_shingles(body_nodate) if body_nodate else sh_nodate_map[did]
         cw_map[did] = _doc_content_words(raw) if raw else frozenset()
         iso_dt, _, _ = _extract_doc_date_detailed(raw) if raw else (None, None, 3)
         dt_map[did] = iso_dt
+        repost_map[did] = bool(_REPOST_TAG_RE.match(raw.strip())) if raw else False
 
     # Canonical content order (shortest date-stripped shingles first, then date, then text)
     ordered = sorted(
@@ -1431,9 +1485,6 @@ def _cluster_duplicate_docs(
         if sna and snb and min(len(sna), len(snb)) >= 6:
             s_inter = len(sna & snb)
             s_union = len(sna | snb)
-            # Round-10 D1/D7 (K1 & K7): When explicit dates differ, merge symmetric peers ONLY if
-            # they are near-verbatim re-dated copies (Jaccard >= 0.97), NEVER two independent
-            # reports filling out a shared boilerplate form with different dates and sentences!
             pair_thresh = 0.97 if (da is not None and db is not None and da != db) else 0.90
             if s_union > 0 and (s_inter / s_union) >= pair_thresh:
                 return True
@@ -1457,26 +1508,43 @@ def _cluster_duplicate_docs(
         return False
 
     def _forward_of(cand: str, anchor: str) -> bool:
-        # Round-10 D1/D7 + Adversarial Sweep (K1 & K7):
-        # - Short 1-line notes (< 7 date-stripped shingles) NEVER become forwarding anchors (C1).
-        # - Wrapped forwards of substantive originals (>= 7 shingles) merge by date-stripped
-        #   containment >= 0.85 when same-date or undated (K1).
-        # - When BOTH documents carry DIFFERENT explicit dates, require TRUE VERBATIM WRAPPING:
-        #   either cand is strictly longer (>= +2 shingles) AND preserves >= 92% of anchor's
-        #   shingles with <= 3 missing shingles (preventing two independent shared-form reports
-        #   whose filled-in remarks have different lengths from collapsing!), OR >= 98% containment!
+        # Round-11 E1/E2: Substantive anchor floor >= 18 date-stripped shingles kills L1 short-note
+        # absorption while restoring v0.11.0's 0-wrong fw10/fw11 wrapped & trimmed forward merging!
+        if mode == "loose":
+            x, y = sh_body_map[cand], sh_body_map[anchor]
+            if len(y) < 18:
+                return False
+            return (len(x & y) / len(y)) >= 0.78
         x, y = sh_nodate_map[cand], sh_nodate_map[anchor]
-        if len(y) < 7:
+        if len(y) < 18:
             return False
-        missing = len(y - x)
-        containment = (len(y) - missing) / len(y)
-        if containment < 0.85:
-            return False
+        containment = len(x & y) / len(y)
         da, db = dt_map[cand], dt_map[anchor]
         if da is not None and db is not None and da != db:
-            return ((len(x) >= len(y) + 2) and containment >= 0.92 and missing <= 3) or (
-                containment >= 0.98
-            )
+            # Explicit repost/forward tag ("Repost:", "Fwd:") compares date/tag-stripped body
+            if repost_map[cand] or repost_map[anchor]:
+                xb, yb = sh_body_map[cand], sh_body_map[anchor]
+                if len(yb) >= 18 and (len(xb & yb) / len(yb)) >= 0.85:
+                    return True
+            if containment < 0.85:
+                return False
+            return (len(x) >= len(y) + 3) or (containment >= 0.98)
+        return containment >= 0.85
+
+    def _all_members_compatible(cand: str, cl: list[str]) -> bool:
+        # Round-11 E2a (L1): Every existing cluster member must share >= 0.55 shingle overlap
+        # (or be a pairwise duplicate) with cand, so an anchor NEVER glues two independent reports!
+        if len(cl) <= 1:
+            return True
+        sh_use = sh_body_map if mode == "loose" else sh_nodate_map
+        xc = sh_use[cand]
+        for m in cl[1:]:
+            if _pair_dup(cand, m):
+                continue
+            xm = sh_use[m]
+            denom = min(len(xc), len(xm))
+            if denom == 0 or (len(xc & xm) / denom) < 0.55:
+                return False
         return True
 
     clusters: list[list[str]] = []
@@ -1502,7 +1570,9 @@ def _cluster_duplicate_docs(
         placed_idx = -1
         for ci in check_order:
             cl = clusters[ci]
-            if _forward_of(did, cl[0]) or all(_pair_dup(did, m) for m in cl):
+            if (_forward_of(did, cl[0]) and _all_members_compatible(did, cl)) or all(
+                _pair_dup(did, m) for m in cl
+            ):
                 cl.append(did)
                 placed_idx = ci
                 break
@@ -1602,10 +1672,12 @@ def _compute_belief_state(
     # undirected edges are used only when no directed edge exists between the pair.
     link_adj: dict[str, list[str]] = defaultdict(list)
     edge_indep_count: dict[tuple[str, str], int] = {}
+    edge_indep_count_loose: dict[tuple[str, str], int] = {}
     directed_pairs: set[frozenset[str]] = set()
 
-    def _edge_is_active(pos_docs: set[str], u_edge: frozenset[str]) -> int:
-        pos_indep = len(_cluster_duplicate_docs(sorted(pos_docs), doc_texts))
+    def _edge_is_active(pos_docs: set[str], u_edge: frozenset[str]) -> tuple[int, int]:
+        pos_indep = len(_cluster_duplicate_docs(sorted(pos_docs), doc_texts, mode="strict"))
+        pos_indep_loose = len(_cluster_duplicate_docs(sorted(pos_docs), doc_texts, mode="loose"))
         # F9: On explicit 'latest' queries, a strictly newer unqualified negation retires older positive links!
         if (
             parsed_q.asks_latest
@@ -1613,7 +1685,7 @@ def _compute_belief_state(
             and u_edge in pos_edge_max_ord
             and neg_unqual_max_ord[u_edge] > pos_edge_max_ord[u_edge]
         ):
-            return 0
+            return 0, 0
         neg_unqual_indep = len(
             _cluster_duplicate_docs(sorted(neg_edge_unqual_docs.get(u_edge, ())), doc_texts)
         )
@@ -1622,18 +1694,19 @@ def _compute_belief_state(
         )
         neg_weight = float(neg_unqual_indep) + 0.5 * float(neg_scoped_indep)
         if float(pos_indep) <= neg_weight:
-            return 0
-        return pos_indep
+            return 0, 0
+        return pos_indep, pos_indep_loose
 
     for (u, v), dir_docs in pos_dir_edge_docs.items():
         u_edge = frozenset((u, v))
         # Include any undirected docs for the exact same pair in the directed edge's support count
         combined_docs = dir_docs | pos_undir_edge_docs.get(u_edge, set())
-        pos_indep = _edge_is_active(combined_docs, u_edge)
+        pos_indep, pos_loose = _edge_is_active(combined_docs, u_edge)
         if pos_indep <= 0:
             continue
         directed_pairs.add(u_edge)
         edge_indep_count[(u, v)] = pos_indep
+        edge_indep_count_loose[(u, v)] = pos_loose
         if v not in link_adj[u]:
             link_adj[u].append(v)
 
@@ -1643,12 +1716,14 @@ def _compute_belief_state(
         nodes = sorted(u_edge)
         if len(nodes) != 2:
             continue
-        pos_indep = _edge_is_active(undir_docs, u_edge)
+        pos_indep, pos_loose = _edge_is_active(undir_docs, u_edge)
         if pos_indep <= 0:
             continue
         u, v = nodes[0], nodes[1]
         edge_indep_count[(u, v)] = pos_indep
         edge_indep_count[(v, u)] = pos_indep
+        edge_indep_count_loose[(u, v)] = pos_loose
+        edge_indep_count_loose[(v, u)] = pos_loose
         if v not in link_adj[u]:
             link_adj[u].append(v)
         if u not in link_adj[v]:
@@ -1690,12 +1765,26 @@ def _compute_belief_state(
             ]
             if len(unvisited_nbrs) >= 2:
                 supp = {nxt: edge_indep_count.get((curr, nxt), 1) for nxt in unvisited_nbrs}
+                supp_loose = {nxt: edge_indep_count_loose.get((curr, nxt), 1) for nxt in unvisited_nbrs}
                 max_supp = max(supp.values())
                 top_nbrs = [n for n, cnt in supp.items() if cnt == max_supp]
+                max_loose = max(supp_loose.values())
+                top_loose = [n for n, cnt in supp_loose.items() if cnt == max_loose]
+                # Round-11 E2b: Dual-clustering robustness check!
+                # If strict clustering picks a unique winner that DOES NOT remain the unique winner
+                # under looser copy-deduplication (e.g. a false claim bolstered by lightly edited
+                # copies collapses from 3 -> 1 under loose mode), abstain instead of guessing!
                 if max_supp >= 2 and len(top_nbrs) == 1:
-                    for n, cnt in supp.items():
-                        if cnt < max_supp:
-                            under_corroborated_bridges.add(n)
+                    winner_s = top_nbrs[0]
+                    if len(top_loose) == 1 and top_loose[0] == winner_s:
+                        for n, cnt in supp.items():
+                            if cnt < max_supp:
+                                under_corroborated_bridges.add(n)
+                    else:
+                        has_tied_link_conflict = True
+                        tied_branches_per_root.setdefault(root, []).extend(
+                            sorted(set(top_nbrs) | set(top_loose))
+                        )
                 elif len(top_nbrs) >= 2:
                     has_tied_link_conflict = True
                     tied_branches_per_root.setdefault(root, []).extend(top_nbrs)
@@ -2229,7 +2318,7 @@ def _compute_belief_state(
                 alpha_map[surf] = alpha_map.get(surf, 0.0) + base_prior + mass
 
             best_vk = max(val_masses.keys(), key=lambda k: (val_masses[k], k))
-            best_candidate = val_surface[best_vk]
+            best_candidate = None if forced_tie_abstain else val_surface[best_vk]
         else:
             # Round-7 A4/F6: NEVER propose a value from an unlinked system the question didn't reach!
             has_chain_answer = False
