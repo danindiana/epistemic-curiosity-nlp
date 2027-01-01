@@ -1,88 +1,88 @@
-=== V0.12.0 BENCHMARK COMPLETE in 204.3s (2027-01-01T21:10:52.075502+00:00 -> 2027-01-01T21:14:18.391026+00:00) ===
-  Git SHA: a2bcd1ef7df16e8c18cf8561e7a2f1fb1ce49909 (dirty=False) | Prereg SHA-256: afe2f9365a873c93bc5f1d0efbe05cd4a5dbcf663e60591ab06b74ded98924d3
+=== V0.13.0 BENCHMARK COMPLETE in 170.6s (2027-01-01T21:50:14.980568+00:00 -> 2027-01-01T21:53:07.499141+00:00) ===
+  Git SHA: 358e1d85341e8fa6c193ca72bf1c0abe840f6cd1 (dirty=False) | Prereg SHA-256: cf2744928d15cd0fab1af87c1e06aa61bd846dbae8330610585aace2511494e2
   Total primary RAG episodes: 21600 (dev + heldout + heldout2, + 3 matched-budget sweeps)
 
 ================ DEV SPLIT (B=1200, 5-Regime Macro) ================
   fixed_topk_cosine            | cal= 37.2% | wrongAll= 43 (ans= 43) | tok=113.2 | aurc_eu=0.687 | selAUROC= 0.439
-  iterative_bm25_naive         | cal= 59.8% | wrongAll= 84 (ans= 78) | tok=276.0 | aurc_eu=0.351 | selAUROC= 0.593
+  iterative_bm25_naive         | cal= 59.2% | wrongAll= 83 (ans= 77) | tok=276.0 | aurc_eu=0.358 | selAUROC= 0.587
   shortest_first_rag           | cal= 28.2% | wrongAll= 27 (ans= 24) | tok=357.3 | aurc_eu=0.855 | selAUROC= 0.722
-  entropy_only_rag             | cal= 90.3% | wrongAll= 16 (ans= 11) | tok=377.6 | aurc_eu=0.066 | selAUROC= 0.336
-  mind_uncertainty_rag         | cal= 87.8% | wrongAll= 35 (ans= 29) | tok=360.6 | aurc_eu=0.155 | selAUROC= 0.223
-  logtoku_dirichlet_rag        | cal= 89.7% | wrongAll= 19 (ans= 14) | tok=373.6 | aurc_eu=0.096 | selAUROC= 0.681
-  committee_disagreement_rag   | cal= 85.7% | wrongAll= 16 (ans= 10) | tok=379.1 | aurc_eu=0.092 | selAUROC= 0.755
-  committee_plus_sheaf         | cal= 84.2% | wrongAll= 30 (ans= 16) | tok=379.7 | aurc_eu=0.114 | selAUROC= 0.579
-  fisher_rao_retrieval_rag     | cal= 90.3% | wrongAll= 15 (ans= 10) | tok=366.3 | aurc_eu=0.066 | selAUROC= 0.856
-  gehc_nlp_belief_shift        | cal= 61.8% | wrongAll= 69 (ans= 58) | tok=170.6 | aurc_eu=0.382 | selAUROC= 0.330
-  c_q_no_cost                  | cal= 65.3% | wrongAll= 81 (ans= 69) | tok=188.9 | aurc_eu=0.361 | selAUROC= 0.384
-  c_q_hybrid_curiosity         | cal= 65.8% | wrongAll= 72 (ans= 61) | tok=187.9 | aurc_eu=0.338 | selAUROC= 0.387
+  entropy_only_rag             | cal= 89.8% | wrongAll= 15 (ans= 10) | tok=377.6 | aurc_eu=0.069 | selAUROC= 0.354
+  mind_uncertainty_rag         | cal= 87.5% | wrongAll= 34 (ans= 28) | tok=360.6 | aurc_eu=0.157 | selAUROC= 0.227
+  logtoku_dirichlet_rag        | cal= 89.2% | wrongAll= 19 (ans= 14) | tok=373.6 | aurc_eu=0.099 | selAUROC= 0.681
+  committee_disagreement_rag   | cal= 85.3% | wrongAll= 16 (ans= 10) | tok=379.1 | aurc_eu=0.095 | selAUROC= 0.754
+  committee_plus_sheaf         | cal= 83.8% | wrongAll= 30 (ans= 16) | tok=379.7 | aurc_eu=0.116 | selAUROC= 0.579
+  fisher_rao_retrieval_rag     | cal= 89.8% | wrongAll= 15 (ans= 10) | tok=366.3 | aurc_eu=0.069 | selAUROC= 0.856
+  gehc_nlp_belief_shift        | cal= 61.8% | wrongAll= 69 (ans= 58) | tok=170.6 | aurc_eu=0.385 | selAUROC= 0.330
+  c_q_no_cost                  | cal= 65.3% | wrongAll= 81 (ans= 69) | tok=188.9 | aurc_eu=0.363 | selAUROC= 0.384
+  c_q_hybrid_curiosity         | cal= 65.8% | wrongAll= 72 (ans= 61) | tok=187.9 | aurc_eu=0.341 | selAUROC= 0.387
 
 ================ HELDOUT SPLIT (B=1200, 5-Regime Macro) ================
   fixed_topk_cosine            | cal= 32.7% | wrongAll= 54 (ans= 54) | tok=114.5 | aurc_eu=0.785 | selAUROC= 0.355
-  iterative_bm25_naive         | cal= 57.0% | wrongAll= 87 (ans= 84) | tok=281.3 | aurc_eu=0.401 | selAUROC= 0.591
+  iterative_bm25_naive         | cal= 56.2% | wrongAll= 87 (ans= 84) | tok=281.3 | aurc_eu=0.410 | selAUROC= 0.587
   shortest_first_rag           | cal= 25.3% | wrongAll= 12 (ans= 12) | tok=358.0 | aurc_eu=0.949 | selAUROC= 0.440
-  entropy_only_rag             | cal= 89.0% | wrongAll= 24 (ans= 22) | tok=379.2 | aurc_eu=0.166 | selAUROC= 0.128
-  mind_uncertainty_rag         | cal= 85.2% | wrongAll= 46 (ans= 44) | tok=359.8 | aurc_eu=0.263 | selAUROC= 0.081
-  logtoku_dirichlet_rag        | cal= 88.3% | wrongAll= 29 (ans= 27) | tok=374.3 | aurc_eu=0.199 | selAUROC= 0.290
-  committee_disagreement_rag   | cal= 82.8% | wrongAll= 23 (ans= 20) | tok=382.6 | aurc_eu=0.186 | selAUROC= 0.381
-  committee_plus_sheaf         | cal= 81.3% | wrongAll= 32 (ans= 24) | tok=383.0 | aurc_eu=0.201 | selAUROC= 0.389
-  fisher_rao_retrieval_rag     | cal= 88.8% | wrongAll= 21 (ans= 19) | tok=369.0 | aurc_eu=0.156 | selAUROC= 0.373
-  gehc_nlp_belief_shift        | cal= 62.8% | wrongAll= 72 (ans= 64) | tok=176.8 | aurc_eu=0.399 | selAUROC= 0.301
-  c_q_no_cost                  | cal= 64.3% | wrongAll= 81 (ans= 71) | tok=193.0 | aurc_eu=0.401 | selAUROC= 0.321
-  c_q_hybrid_curiosity         | cal= 64.7% | wrongAll= 74 (ans= 64) | tok=193.5 | aurc_eu=0.384 | selAUROC= 0.339
+  entropy_only_rag             | cal= 88.5% | wrongAll= 23 (ans= 21) | tok=379.2 | aurc_eu=0.169 | selAUROC= 0.130
+  mind_uncertainty_rag         | cal= 84.8% | wrongAll= 45 (ans= 43) | tok=359.8 | aurc_eu=0.269 | selAUROC= 0.081
+  logtoku_dirichlet_rag        | cal= 87.8% | wrongAll= 29 (ans= 27) | tok=374.3 | aurc_eu=0.202 | selAUROC= 0.290
+  committee_disagreement_rag   | cal= 82.5% | wrongAll= 22 (ans= 19) | tok=382.6 | aurc_eu=0.189 | selAUROC= 0.353
+  committee_plus_sheaf         | cal= 81.2% | wrongAll= 32 (ans= 24) | tok=383.0 | aurc_eu=0.203 | selAUROC= 0.390
+  fisher_rao_retrieval_rag     | cal= 88.5% | wrongAll= 21 (ans= 19) | tok=369.0 | aurc_eu=0.159 | selAUROC= 0.374
+  gehc_nlp_belief_shift        | cal= 62.8% | wrongAll= 72 (ans= 64) | tok=176.8 | aurc_eu=0.404 | selAUROC= 0.301
+  c_q_no_cost                  | cal= 64.3% | wrongAll= 81 (ans= 71) | tok=193.0 | aurc_eu=0.402 | selAUROC= 0.321
+  c_q_hybrid_curiosity         | cal= 64.7% | wrongAll= 74 (ans= 64) | tok=193.5 | aurc_eu=0.385 | selAUROC= 0.339
 
 ================ HELDOUT2 SPLIT (B=1200, 5-Regime Macro) ================
   fixed_topk_cosine            | cal= 33.5% | wrongAll= 63 (ans= 63) | tok=112.9 | aurc_eu=0.828 | selAUROC= 0.290
-  iterative_bm25_naive         | cal= 59.5% | wrongAll= 90 (ans= 84) | tok=269.8 | aurc_eu=0.393 | selAUROC= 0.601
+  iterative_bm25_naive         | cal= 59.0% | wrongAll= 90 (ans= 84) | tok=269.8 | aurc_eu=0.399 | selAUROC= 0.599
   shortest_first_rag           | cal= 27.5% | wrongAll= 18 (ans= 18) | tok=352.6 | aurc_eu=0.939 | selAUROC= 0.611
-  entropy_only_rag             | cal= 85.2% | wrongAll= 33 (ans= 28) | tok=369.7 | aurc_eu=0.245 | selAUROC= 0.098
-  mind_uncertainty_rag         | cal= 84.7% | wrongAll= 48 (ans= 44) | tok=356.6 | aurc_eu=0.289 | selAUROC= 0.062
-  logtoku_dirichlet_rag        | cal= 85.0% | wrongAll= 37 (ans= 32) | tok=364.6 | aurc_eu=0.262 | selAUROC= 0.209
-  committee_disagreement_rag   | cal= 81.5% | wrongAll= 26 (ans= 20) | tok=379.0 | aurc_eu=0.214 | selAUROC= 0.336
-  committee_plus_sheaf         | cal= 79.5% | wrongAll= 43 (ans= 21) | tok=378.0 | aurc_eu=0.237 | selAUROC= 0.364
-  fisher_rao_retrieval_rag     | cal= 85.5% | wrongAll= 24 (ans= 19) | tok=364.8 | aurc_eu=0.199 | selAUROC= 0.318
-  gehc_nlp_belief_shift        | cal= 57.8% | wrongAll= 94 (ans= 77) | tok=172.4 | aurc_eu=0.493 | selAUROC= 0.271
-  c_q_no_cost                  | cal= 60.0% | wrongAll=100 (ans= 83) | tok=188.3 | aurc_eu=0.483 | selAUROC= 0.287
+  entropy_only_rag             | cal= 84.7% | wrongAll= 32 (ans= 27) | tok=369.7 | aurc_eu=0.248 | selAUROC= 0.100
+  mind_uncertainty_rag         | cal= 84.3% | wrongAll= 46 (ans= 42) | tok=356.9 | aurc_eu=0.292 | selAUROC= 0.062
+  logtoku_dirichlet_rag        | cal= 84.5% | wrongAll= 36 (ans= 31) | tok=364.6 | aurc_eu=0.265 | selAUROC= 0.187
+  committee_disagreement_rag   | cal= 81.2% | wrongAll= 25 (ans= 19) | tok=379.0 | aurc_eu=0.220 | selAUROC= 0.310
+  committee_plus_sheaf         | cal= 79.2% | wrongAll= 42 (ans= 20) | tok=378.0 | aurc_eu=0.239 | selAUROC= 0.349
+  fisher_rao_retrieval_rag     | cal= 85.0% | wrongAll= 23 (ans= 18) | tok=364.8 | aurc_eu=0.202 | selAUROC= 0.288
+  gehc_nlp_belief_shift        | cal= 57.8% | wrongAll= 94 (ans= 77) | tok=172.4 | aurc_eu=0.500 | selAUROC= 0.271
+  c_q_no_cost                  | cal= 60.0% | wrongAll=100 (ans= 83) | tok=188.3 | aurc_eu=0.485 | selAUROC= 0.287
   c_q_hybrid_curiosity         | cal= 60.2% | wrongAll= 98 (ans= 82) | tok=188.4 | aurc_eu=0.483 | selAUROC= 0.281
 
 ================ HELDOUT MATCHED-BUDGET SWEEP (Calibrated Acc % / Mean Tokens) ================
   method                                B=180          B=260          B=350         B=1200
   fixed_topk_cosine              32.7%/114      32.7%/114      32.7%/114      32.7%/114   
-  iterative_bm25_naive           39.7%/146      48.8%/208      54.7%/260      57.0%/281   
+  iterative_bm25_naive           39.7%/146      48.8%/208      53.8%/260      56.2%/281   
   shortest_first_rag             24.5%/171      24.8%/248      25.3%/329      25.3%/358   
-  entropy_only_rag               47.0%/160      72.0%/240      82.2%/332      89.0%/379   
-  mind_uncertainty_rag           47.0%/160      68.2%/235      79.3%/318      85.2%/360   
-  logtoku_dirichlet_rag          46.8%/160      71.3%/239      81.5%/328      88.3%/374   
-  committee_disagreement_rag     47.5%/160      69.7%/241      78.3%/332      82.8%/383   
-  committee_plus_sheaf           47.5%/160      69.8%/241      77.5%/332      81.3%/383   
-  fisher_rao_retrieval_rag       47.2%/160      72.0%/241      82.0%/328      88.8%/369   
+  entropy_only_rag               47.0%/160      72.0%/240      82.0%/332      88.5%/379   
+  mind_uncertainty_rag           47.0%/160      68.2%/235      79.2%/318      84.8%/360   
+  logtoku_dirichlet_rag          46.8%/160      71.3%/239      81.3%/328      87.8%/374   
+  committee_disagreement_rag     47.5%/160      69.7%/241      78.2%/332      82.5%/383   
+  committee_plus_sheaf           47.5%/160      69.8%/241      77.5%/332      81.2%/383   
+  fisher_rao_retrieval_rag       47.2%/160      72.0%/241      81.8%/328      88.5%/369   
   gehc_nlp_belief_shift          54.5%/145      59.5%/171      62.7%/176      62.8%/177   
   c_q_no_cost                    51.8%/147      60.0%/177      63.5%/189      64.3%/193   
   c_q_hybrid_curiosity           51.3%/148      60.0%/178      63.5%/190      64.7%/193   
 
 ================ TRAJECTORY-MATCHED EU vs TOTAL ENTROPY H ABLATION (HELDOUT) ================
   fixed_topk_cosine            | H= 32.7% | EU= 32.7% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.785 H=0.782 | H_overabst= 0 H_wrong= 0 H_right= 0
-  iterative_bm25_naive         | H= 57.0% | EU= 57.0% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.401 H=0.424 | H_overabst= 0 H_wrong= 0 H_right= 0
+  iterative_bm25_naive         | H= 56.2% | EU= 56.2% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.410 H=0.433 | H_overabst= 0 H_wrong= 0 H_right= 0
   shortest_first_rag           | H= 25.2% | EU= 25.3% | EU-H=+0.17 pp [+0.00,+0.50] | withinAURC EU=0.949 H=0.949 | H_overabst= 1 H_wrong= 0 H_right= 0
-  entropy_only_rag             | H= 89.0% | EU= 89.0% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.166 H=0.190 | H_overabst= 0 H_wrong= 0 H_right= 0
-  mind_uncertainty_rag         | H= 85.2% | EU= 85.2% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.263 H=0.289 | H_overabst= 0 H_wrong= 0 H_right= 0
-  logtoku_dirichlet_rag        | H= 88.3% | EU= 88.3% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.199 H=0.221 | H_overabst= 0 H_wrong= 0 H_right= 0
-  committee_disagreement_rag   | H= 82.8% | EU= 82.8% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.186 H=0.199 | H_overabst= 0 H_wrong= 0 H_right= 0
-  committee_plus_sheaf         | H= 81.3% | EU= 81.3% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.201 H=0.208 | H_overabst= 0 H_wrong= 0 H_right= 0
-  fisher_rao_retrieval_rag     | H= 88.8% | EU= 88.8% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.156 H=0.178 | H_overabst= 0 H_wrong= 0 H_right= 0
-  gehc_nlp_belief_shift        | H= 63.2% | EU= 62.8% | EU-H=-0.33 pp [-1.17,+0.33] | withinAURC EU=0.399 H=0.406 | H_overabst= 0 H_wrong= 1 H_right= 3
-  c_q_no_cost                  | H= 64.3% | EU= 64.3% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.401 H=0.416 | H_overabst= 0 H_wrong= 0 H_right= 0
-  c_q_hybrid_curiosity         | H= 64.7% | EU= 64.7% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.384 H=0.401 | H_overabst= 0 H_wrong= 0 H_right= 0
+  entropy_only_rag             | H= 88.5% | EU= 88.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.169 H=0.190 | H_overabst= 0 H_wrong= 0 H_right= 0
+  mind_uncertainty_rag         | H= 84.8% | EU= 84.8% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.269 H=0.292 | H_overabst= 0 H_wrong= 0 H_right= 0
+  logtoku_dirichlet_rag        | H= 87.8% | EU= 87.8% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.202 H=0.221 | H_overabst= 0 H_wrong= 0 H_right= 0
+  committee_disagreement_rag   | H= 82.5% | EU= 82.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.189 H=0.199 | H_overabst= 0 H_wrong= 0 H_right= 0
+  committee_plus_sheaf         | H= 81.2% | EU= 81.2% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.203 H=0.210 | H_overabst= 0 H_wrong= 0 H_right= 0
+  fisher_rao_retrieval_rag     | H= 88.5% | EU= 88.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.159 H=0.177 | H_overabst= 0 H_wrong= 0 H_right= 0
+  gehc_nlp_belief_shift        | H= 63.2% | EU= 62.8% | EU-H=-0.33 pp [-1.17,+0.33] | withinAURC EU=0.404 H=0.411 | H_overabst= 0 H_wrong= 1 H_right= 3
+  c_q_no_cost                  | H= 64.3% | EU= 64.3% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.402 H=0.417 | H_overabst= 0 H_wrong= 0 H_right= 0
+  c_q_hybrid_curiosity         | H= 64.7% | EU= 64.7% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.385 H=0.402 | H_overabst= 0 H_wrong= 0 H_right= 0
 
 ================ TRAJECTORY-MATCHED EU vs TOTAL ENTROPY H ABLATION (HELDOUT2) ================
   fixed_topk_cosine            | H= 33.5% | EU= 33.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.828 H=0.825 | H_overabst= 0 H_wrong= 0 H_right= 0
-  iterative_bm25_naive         | H= 59.5% | EU= 59.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.393 H=0.412 | H_overabst= 0 H_wrong= 0 H_right= 0
+  iterative_bm25_naive         | H= 59.0% | EU= 59.0% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.399 H=0.418 | H_overabst= 0 H_wrong= 0 H_right= 0
   shortest_first_rag           | H= 27.5% | EU= 27.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.939 H=0.940 | H_overabst= 0 H_wrong= 0 H_right= 0
-  entropy_only_rag             | H= 85.2% | EU= 85.2% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.245 H=0.261 | H_overabst= 0 H_wrong= 0 H_right= 0
-  mind_uncertainty_rag         | H= 84.7% | EU= 84.7% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.289 H=0.317 | H_overabst= 0 H_wrong= 0 H_right= 0
-  logtoku_dirichlet_rag        | H= 85.0% | EU= 85.0% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.262 H=0.277 | H_overabst= 0 H_wrong= 0 H_right= 0
-  committee_disagreement_rag   | H= 81.5% | EU= 81.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.214 H=0.229 | H_overabst= 0 H_wrong= 0 H_right= 0
-  committee_plus_sheaf         | H= 79.5% | EU= 79.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.237 H=0.253 | H_overabst= 0 H_wrong= 0 H_right= 0
-  fisher_rao_retrieval_rag     | H= 85.5% | EU= 85.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.199 H=0.217 | H_overabst= 0 H_wrong= 0 H_right= 0
-  gehc_nlp_belief_shift        | H= 58.2% | EU= 57.8% | EU-H=-0.33 pp [-0.83,+0.00] | withinAURC EU=0.493 H=0.503 | H_overabst= 0 H_wrong= 0 H_right= 2
-  c_q_no_cost                  | H= 60.0% | EU= 60.0% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.483 H=0.498 | H_overabst= 0 H_wrong= 0 H_right= 0
+  entropy_only_rag             | H= 84.7% | EU= 84.7% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.248 H=0.260 | H_overabst= 0 H_wrong= 0 H_right= 0
+  mind_uncertainty_rag         | H= 84.3% | EU= 84.3% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.292 H=0.314 | H_overabst= 0 H_wrong= 0 H_right= 0
+  logtoku_dirichlet_rag        | H= 84.5% | EU= 84.5% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.265 H=0.276 | H_overabst= 0 H_wrong= 0 H_right= 0
+  committee_disagreement_rag   | H= 81.2% | EU= 81.2% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.220 H=0.230 | H_overabst= 0 H_wrong= 0 H_right= 0
+  committee_plus_sheaf         | H= 79.2% | EU= 79.2% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.239 H=0.250 | H_overabst= 0 H_wrong= 0 H_right= 0
+  fisher_rao_retrieval_rag     | H= 85.0% | EU= 85.0% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.202 H=0.215 | H_overabst= 0 H_wrong= 0 H_right= 0
+  gehc_nlp_belief_shift        | H= 58.2% | EU= 57.8% | EU-H=-0.33 pp [-0.83,+0.00] | withinAURC EU=0.500 H=0.510 | H_overabst= 0 H_wrong= 0 H_right= 2
+  c_q_no_cost                  | H= 60.0% | EU= 60.0% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.485 H=0.500 | H_overabst= 0 H_wrong= 0 H_right= 0
   c_q_hybrid_curiosity         | H= 60.2% | EU= 60.2% | EU-H=+0.00 pp [+0.00,+0.00] | withinAURC EU=0.483 H=0.497 | H_overabst= 0 H_wrong= 0 H_right= 0
