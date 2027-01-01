@@ -69,6 +69,8 @@ PREREGISTERED_CONTRASTS: tuple[tuple[str, str], ...] = (
     ("c_q_hybrid_curiosity", "gehc_nlp_belief_shift"),
     ("gehc_nlp_belief_shift", "iterative_bm25_naive"),
     ("committee_disagreement_rag", "fixed_topk_cosine"),
+    ("fisher_rao_retrieval_rag", "logtoku_dirichlet_rag"),
+    ("fisher_rao_retrieval_rag", "committee_plus_sheaf"),
 )
 
 ABLATION_CONTRASTS: tuple[tuple[str, str], ...] = (
@@ -305,6 +307,24 @@ TEMPLATE_FAMILIES_DEV: dict[str, tuple[str, ...]] = {
         "{claim} {date_clause} Regional engineering ledgers preserve baseline configuration notes across active server rows while technicians audit optical transceivers, power distribution units, firmware catalogs, and environmental logs throughout routine operating windows.",
         "{claim} {date_clause} Operations reference files record nominal subsystem status across production zones while infrastructure teams verify rack labeling, fan curve profiles, thermal probes, and preventive service tickets across scheduled periods.",
     ),
+    "negated_link": (
+        "{root} does not use {other}.",
+        "{root} does not operate on {other}.",
+        "{root} no longer relies on {other}.",
+        "{root} is not connected to {other}.",
+    ),
+    "comention": (
+        "{e1} sits in the same hall as {e2}.",
+        "{e1} was reviewed beside {e2} this quarter.",
+        "{e1} arrived in the same shipment as {e2}.",
+        "{e1} shares a floor plan with {e2}.",
+    ),
+    "backref_note": (
+        "Companion bench run noted {rival}.",
+        "Earlier lab sheet logged {rival}.",
+        "Binder summary also noted {rival}.",
+        "Prior fixture check recorded {rival}.",
+    ),
 }
 
 TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
@@ -355,6 +375,24 @@ TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
         "{claim} {date_clause} Quarterly hardware ledgers document nominal bay operation across multi-tenant corridors while operations staff inspect optical links, breaker load sheets, fan telemetry, and routine maintenance checklists over standard periods.",
         "{claim} {date_clause} Site engineering dossiers preserve baseline rack documentation across active server rooms while custodians monitor coolant flow, thermal probes, firmware inventories, and preventive inspection schedules during normal shifts.",
         "{claim} {date_clause} Acceptance archives note steady cluster behavior across production suites while infrastructure crews review enclosure labels, power rails, acoustic profiles, and quarterly service records under nominal demand.",
+    ),
+    "negated_link": (
+        "{root} is not backed by {other}.",
+        "{root} did not deploy onto {other}.",
+        "{root} is no longer hosted on {other}.",
+        "{root} does not delegate execution to {other}.",
+    ),
+    "comention": (
+        "{e1} shares a maintenance calendar with {e2}.",
+        "{e1} occupies an adjacent corridor to {e2}.",
+        "{e1} was cataloged next to {e2} during audits.",
+        "{e1} underwent inspection alongside {e2}.",
+    ),
+    "backref_note": (
+        "Adjacent bay trace showed {rival}.",
+        "Previous fixture log carried {rival}.",
+        "Summary ledger also carried {rival}.",
+        "Prior bench trace listed {rival}.",
     ),
 }
 
@@ -411,6 +449,24 @@ TEMPLATE_FAMILIES_HELDOUT2: dict[str, tuple[str, ...]] = {
         "{claim} {date_clause} Datacenter service files track steady chassis performance across cold-aisle suites while operations teams inspect optical cabling, breaker logs, fan telemetry, and preventive checklists throughout normal shifts.",
         "{claim} {date_clause} Fleet maintenance ledgers preserve routine hardware notes across active server bays while custodians audit thermal sensors, power strips, firmware catalogs, and environmental logs across regular cycles.",
         "{claim} {date_clause} Provisioning reference logs document standard module deployment across regional rooms while platform staff review rack labels, coolant sensors, acoustic baselines, and service calendars under nominal demand.",
+    ),
+    "negated_link": (
+        "{root} never routes traffic through {other}.",
+        "{root} is not provisioned atop {other}.",
+        "{root} does not schedule jobs on {other}.",
+        "{root} was never linked to {other}.",
+    ),
+    "comention": (
+        "{e1} was delivered alongside {e2}.",
+        "{e1} sits across the aisle from {e2}.",
+        "{e1} shares a regional wing with {e2}.",
+        "{e1} was inventoried together with {e2}.",
+    ),
+    "backref_note": (
+        "Sister rack sweep recorded {rival}.",
+        "Earlier chamber file gave {rival}.",
+        "Index digest also gave {rival}.",
+        "Prior rack sweep cited {rival}.",
     ),
 }
 
@@ -498,17 +554,34 @@ def _format_value_claim(split: TemplateSplit, idx: int, bridge: str, pred: str, 
     return forms[idx % len(forms)].format(bridge=bridge, pred=pred, val=val)
 
 
-def _format_metric(pred: str, unit: str, val: int) -> tuple[str, tuple[str, ...]]:
-    if unit == "%":
-        canonical = f"{val}%"
-        aliases = (f"{val} %", f"{val}.0%", str(val))
-    elif pred == "year":
+def _format_metric(
+    pred: str,
+    unit: str,
+    val: int,
+    use_decimal: bool = False,
+    use_thousands: bool = False,
+) -> tuple[str, tuple[str, ...]]:
+    """Format numeric metric with optional decimal (.5) and thousands separators (Round-5 W4)."""
+    if pred == "year":
         canonical = str(val)
-        aliases = (str(val),)
+        return canonical, (canonical,)
+    num_plain = f"{val}.5" if use_decimal else str(val)
+    num_fmt = f"{val:,}.5" if (use_thousands and use_decimal and val >= 1000) else (
+        f"{val:,}" if (use_thousands and val >= 1000) else num_plain
+    )
+    if unit == "%":
+        canonical = f"{num_fmt}%"
+        aliases = (f"{num_plain}%", f"{num_plain} %", f"{num_fmt} %", num_plain)
     else:
-        canonical = f"{val} {unit}"
-        aliases = (f"{val}{unit}", f"{val} {unit.lower()}", str(val))
-    return canonical, aliases
+        canonical = f"{num_fmt} {unit}"
+        aliases = (
+            f"{num_plain} {unit}",
+            f"{num_plain}{unit}",
+            f"{num_plain} {unit.lower()}",
+            f"{num_fmt}{unit}",
+            num_plain,
+        )
+    return canonical, tuple(dict.fromkeys(aliases))
 
 
 def _sample_unique_names(
@@ -676,9 +749,11 @@ def generate_benchmark_instance(
             root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
             bridge = _sample_unique_names(rng, 1, _BRIDGE_SUFFIXES, used_names)[0]
             vals = _sample_distinct_values(rng, low, high, step, 3)
-            val_c1, _ = _format_metric(pred, unit, vals[0])
-            val_c2, _ = _format_metric(pred, unit, vals[1])
-            gold_val, gold_aliases = _format_metric(pred, unit, vals[2])
+            use_dec = bool(rng.integers(0, 4) == 0)
+            use_th = bool(rng.integers(0, 2) == 0)
+            val_c1, _ = _format_metric(pred, unit, vals[0], use_decimal=use_dec, use_thousands=use_th)
+            val_c2, _ = _format_metric(pred, unit, vals[1], use_decimal=use_dec, use_thousands=use_th)
+            gold_val, gold_aliases = _format_metric(pred, unit, vals[2], use_decimal=use_dec, use_thousands=use_th)
 
             hop1_id = f"q{q_idx}_hop1"
             c1_id = f"q{q_idx}_c1"
@@ -739,7 +814,8 @@ def generate_benchmark_instance(
                 date_clause=_format_date_clause(rng, dt_c1),
             )
             if c1_has_backref:
-                c1_text = f"{c1_text} Parallel check: {val_c2}."
+                bn = families["backref_note"][int(rng.integers(0, len(families["backref_note"])))]
+                c1_text = f"{c1_text} {bn.format(rival=val_c2)}"
 
             c2_text = c2_t.format(
                 claim=c2_claim,
@@ -748,7 +824,8 @@ def generate_benchmark_instance(
                 date_clause=_format_date_clause(rng, dt_c2),
             )
             if c2_has_backref:
-                c2_text = f"{c2_text} Earlier check: {val_c1}."
+                bn = families["backref_note"][int(rng.integers(0, len(families["backref_note"])))]
+                c2_text = f"{c2_text} {bn.format(rival=val_c1)}"
 
             prior_ref = f"{val_c1} and {val_c2} " if res_has_backref else "two rival bench "
             res_text = res_t.format(
@@ -832,8 +909,12 @@ def generate_benchmark_instance(
                     pred=pred,
                     date_clause=_format_date_clause(rng, dt_nonres),
                 )
+                echo_rival = val_c2
                 if echo_has_backref:
-                    nr_text = f"{nr_text} Sheet also notes {val_c2}."
+                    # Round-5 X7: ~50% of back-referencing echoes (dated after resolver) also cite gold_val
+                    echo_rival = gold_val if bool(rng.integers(0, 2) == 0) else val_c2
+                    bn = families["backref_note"][int(rng.integers(0, len(families["backref_note"])))]
+                    nr_text = f"{nr_text} {bn.format(rival=echo_rival)}"
                 draft_docs.append(
                     _mk_doc(
                         nonres_id,
@@ -846,7 +927,7 @@ def generate_benchmark_instance(
                             "date": dt_nonres.isoformat(),
                             "non_resolving": True,
                             "has_backref": echo_has_backref,
-                            "rival_value": val_c2,
+                            "rival_value": echo_rival,
                             "nr_tmpl_idx": nr_tmpl_idx,
                         },
                     )
@@ -955,6 +1036,12 @@ def generate_benchmark_instance(
             archetype = q_idx % 4
             q_decoys = []
             decoy_wrong_val: str | None = None
+            use_dec = bool(rng.integers(0, 4) == 0)
+            use_th = bool(rng.integers(0, 2) == 0)
+            # Round-5 W2b: In lexical_decoy_trap chain queries, ~1/3 are genuine 1-vs-1 ties
+            # (unresolvable -> abstention scored correct); ~2/3 have 2 independent true docs vs
+            # 1 independent false doc + random verbatim copies so raw doc count is chance (AUROC ~0.50).
+            is_link_tie = (regime == "lexical_decoy_trap") and (archetype in (0, 1, 2)) and bool(rng.integers(0, 3) == 0)
             # Round-4 V3: Sample true-link and false-link dates COMPLETELY INDEPENDENTLY
             # from the same 2024 distribution so false link is newer in ~50% of cases!
             dt_true_hop1 = _sample_date(rng, 2024, 1, 11)
@@ -971,42 +1058,48 @@ def generate_benchmark_instance(
             dt_true_hop2 = _sample_date(rng, 2024, 1, 11)
             dt_false_val = _sample_date(rng, 2024, 1, 11)
 
+            def _mk_bg_precision_doc(tmp_id: str, claim_s: str, meta: dict[str, Any]) -> _DraftDoc:
+                bg_t = families["background"][int(rng.integers(0, len(families["background"])))]
+                dt_bg = _sample_date(rng, 2024, 1, 11)
+                return _mk_doc(
+                    tmp_id,
+                    bg_t.format(claim=claim_s, date_clause=_format_date_clause(rng, dt_bg)),
+                    "background",
+                    meta,
+                )
+
             if archetype == 0:
                 root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
                 bridge = _sample_unique_names(rng, 1, _BRIDGE_SUFFIXES, used_names)[0]
-                val_pair = _sample_distinct_values(rng, low, high, step, 2)
-                gold_val, gold_aliases = _format_metric(pred, unit, val_pair[0])
-                decoy_wrong_val, _ = _format_metric(pred, unit, val_pair[1])
+                val_pair = _sample_distinct_values(rng, low, high, step, 3)
+                gold_val, gold_aliases = _format_metric(pred, unit, val_pair[0], use_decimal=use_dec, use_thousands=use_th)
+                decoy_wrong_val, _ = _format_metric(pred, unit, val_pair[1], use_decimal=use_dec, use_thousands=use_th)
 
                 hop1_id, hop2_id = f"q{q_idx}_hop1", f"q{q_idx}_hop2"
                 t_i1 = int(rng.integers(0, len(families["hop1"])))
                 t_i2 = int(rng.integers(0, len(families["hop2"])))
                 f_i1 = int(rng.integers(0, 4))
                 f_i2 = int(rng.integers(0, 4))
-                draft_docs.append(
-                    _mk_doc(
-                        hop1_id,
-                        families["hop1"][t_i1].format(
-                            claim=_format_link_claim(template_split, f_i1, root, bridge),
-                            root=root,
-                            bridge=bridge,
-                            date_clause=_format_date_clause(rng, dt_true_hop1),
-                        ),
-                        "evidence",
-                        {
-                            "hop": 1,
-                            "root": root,
-                            "bridge": bridge,
-                            "date": dt_true_hop1.isoformat(),
-                            "tmpl_idx": t_i1,
-                        },
-                    )
+                h1_doc = _mk_doc(
+                    hop1_id,
+                    families["hop1"][t_i1].format(
+                        claim=_format_link_claim(template_split, f_i1, root, bridge),
+                        root=root,
+                        bridge=bridge,
+                        date_clause=_format_date_clause(rng, dt_true_hop1),
+                    ),
+                    "evidence",
+                    {
+                        "hop": 1,
+                        "root": root,
+                        "bridge": bridge,
+                        "date": dt_true_hop1.isoformat(),
+                        "tmpl_idx": t_i1,
+                    },
                 )
+                draft_docs.append(h1_doc)
                 req_list = [hop1_id]
-                if regime == "lexical_decoy_trap":
-                    # V3: Second independent corroborating document for true link (same template pool,
-                    # independent date/form/template) so truth is identifiable via 2-vs-1 corroboration,
-                    # NOT planted date order!
+                if regime == "lexical_decoy_trap" and not is_link_tie:
                     hop1_corrob_id = f"q{q_idx}_hop1_corrob"
                     t_c1 = int(rng.integers(0, len(families["hop1"])))
                     f_c1 = int(rng.integers(0, 4))
@@ -1031,6 +1124,16 @@ def generate_benchmark_instance(
                         )
                     )
                     req_list.append(hop1_corrob_id)
+                elif is_link_tie and bool(rng.integers(0, 2) == 0):
+                    # Optional verbatim copy on tie side (must NOT break 1-vs-1 tie!)
+                    draft_docs.append(
+                        _DraftDoc(
+                            tmp_id=f"q{q_idx}_hop1_dup",
+                            text=h1_doc.text,
+                            kind="evidence",
+                            metadata={**h1_doc.metadata, "verbatim_copy": True},
+                        )
+                    )
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
@@ -1045,46 +1148,61 @@ def generate_benchmark_instance(
                     )
                 )
                 req_list.append(hop2_id)
+                # W1e: Precision negative example (negated link + value doc for non-dependency)
+                if regime == "clean_multihop" and len(val_pair) >= 3:
+                    neg_other = _sample_unique_names(rng, 1, _BRIDGE_SUFFIXES, used_names)[0]
+                    neg_val, _ = _format_metric(pred, unit, val_pair[2], use_decimal=use_dec, use_thousands=use_th)
+                    neg_s = families["negated_link"][int(rng.integers(0, 4))].format(root=root, other=neg_other)
+                    draft_docs.append(_mk_bg_precision_doc(f"q{q_idx}_neglink", neg_s, {"precision_distractor": "negated_link"}))
+                    draft_docs.append(
+                        _mk_bg_precision_doc(
+                            f"q{q_idx}_negval",
+                            _format_value_claim(template_split, int(rng.integers(0, 4)), neg_other, pred, neg_val),
+                            {"precision_distractor": "negated_link_val"},
+                        )
+                    )
                 question = f"What is the {pred} of the subsystem used by {root}?"
-                q_type: QueryType = "inference"
+                q_type: QueryType = "null" if is_link_tie else "inference"
                 req_ids: tuple[str, ...] = tuple(req_list)
                 seed_ents: tuple[str, ...] = (root,)
                 decoy_roots = [root]
                 decoy_pred = pred
+                if is_link_tie:
+                    gold_val = None  # type: ignore[assignment]
+                    gold_aliases = ()
 
             elif archetype == 1:
                 root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
                 b1, b2 = _sample_unique_names(rng, 2, _BRIDGE_SUFFIXES, used_names)
                 val_pair = _sample_distinct_values(rng, low, high, step, 2)
-                gold_val, gold_aliases = _format_metric(pred, unit, val_pair[0])
-                decoy_wrong_val, _ = _format_metric(pred, unit, val_pair[1])
+                gold_val, gold_aliases = _format_metric(pred, unit, val_pair[0], use_decimal=use_dec, use_thousands=use_th)
+                decoy_wrong_val, _ = _format_metric(pred, unit, val_pair[1], use_decimal=use_dec, use_thousands=use_th)
 
                 hop1_id, hop2_id, hop3_id = f"q{q_idx}_hop1", f"q{q_idx}_hop2", f"q{q_idx}_hop3"
                 t_i1 = int(rng.integers(0, len(families["hop1"])))
                 h1_t = families["hop1"][t_i1]
                 h1b_t = families["hop1"][int(rng.integers(0, len(families["hop1"])))]
                 h2_t = families["hop2"][int(rng.integers(0, len(families["hop2"])))]
-                draft_docs.append(
-                    _mk_doc(
-                        hop1_id,
-                        h1_t.format(
-                            claim=_format_link_claim(template_split, int(rng.integers(0, 4)), root, b1),
-                            root=root,
-                            bridge=b1,
-                            date_clause=_format_date_clause(rng, dt_true_hop1),
-                        ),
-                        "evidence",
-                        {
-                            "hop": 1,
-                            "root": root,
-                            "bridge": b1,
-                            "date": dt_true_hop1.isoformat(),
-                            "tmpl_idx": t_i1,
-                        },
-                    )
+                h1_doc = _mk_doc(
+                    hop1_id,
+                    h1_t.format(
+                        claim=_format_link_claim(template_split, int(rng.integers(0, 4)), root, b1),
+                        root=root,
+                        bridge=b1,
+                        date_clause=_format_date_clause(rng, dt_true_hop1),
+                    ),
+                    "evidence",
+                    {
+                        "hop": 1,
+                        "root": root,
+                        "bridge": b1,
+                        "date": dt_true_hop1.isoformat(),
+                        "tmpl_idx": t_i1,
+                    },
                 )
+                draft_docs.append(h1_doc)
                 req_list = [hop1_id]
-                if regime == "lexical_decoy_trap":
+                if regime == "lexical_decoy_trap" and not is_link_tie:
                     hop1_corrob_id = f"q{q_idx}_hop1_corrob"
                     t_c1 = int(rng.integers(0, len(families["hop1"])))
                     draft_docs.append(
@@ -1108,6 +1226,15 @@ def generate_benchmark_instance(
                         )
                     )
                     req_list.append(hop1_corrob_id)
+                elif is_link_tie and bool(rng.integers(0, 2) == 0):
+                    draft_docs.append(
+                        _DraftDoc(
+                            tmp_id=f"q{q_idx}_hop1_dup",
+                            text=h1_doc.text,
+                            kind="evidence",
+                            metadata={**h1_doc.metadata, "verbatim_copy": True},
+                        )
+                    )
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
@@ -1136,16 +1263,19 @@ def generate_benchmark_instance(
                 )
                 req_list.extend([hop2_id, hop3_id])
                 question = f"What is the {pred} of the underlying hardware component used by {root}?"
-                q_type = "inference"
+                q_type = "null" if is_link_tie else "inference"
                 req_ids = tuple(req_list)
                 seed_ents = (root,)
                 decoy_roots = [root]
                 decoy_pred = pred
+                if is_link_tie:
+                    gold_val = None  # type: ignore[assignment]
+                    gold_aliases = ()
 
             elif archetype == 2:
                 root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
                 bridge = _sample_unique_names(rng, 1, _BRIDGE_SUFFIXES, used_names)[0]
-                yr_pair = _sample_distinct_values(rng, 2016, 2024, 1, 2)
+                yr_pair = _sample_distinct_values(rng, 2016, 2024, 1, 3)
                 gold_val, gold_aliases = _format_metric("year", "", yr_pair[0])
                 decoy_wrong_val, _ = _format_metric("year", "", yr_pair[1])
 
@@ -1153,27 +1283,26 @@ def generate_benchmark_instance(
                 t_i1 = int(rng.integers(0, len(families["hop1"])))
                 h1_t = families["hop1"][t_i1]
                 h2_t = families["hop2"][int(rng.integers(0, len(families["hop2"])))]
-                draft_docs.append(
-                    _mk_doc(
-                        hop1_id,
-                        h1_t.format(
-                            claim=_format_link_claim(template_split, int(rng.integers(0, 4)), root, bridge),
-                            root=root,
-                            bridge=bridge,
-                            date_clause=_format_date_clause(rng, dt_true_hop1),
-                        ),
-                        "evidence",
-                        {
-                            "hop": 1,
-                            "root": root,
-                            "bridge": bridge,
-                            "date": dt_true_hop1.isoformat(),
-                            "tmpl_idx": t_i1,
-                        },
-                    )
+                h1_doc = _mk_doc(
+                    hop1_id,
+                    h1_t.format(
+                        claim=_format_link_claim(template_split, int(rng.integers(0, 4)), root, bridge),
+                        root=root,
+                        bridge=bridge,
+                        date_clause=_format_date_clause(rng, dt_true_hop1),
+                    ),
+                    "evidence",
+                    {
+                        "hop": 1,
+                        "root": root,
+                        "bridge": bridge,
+                        "date": dt_true_hop1.isoformat(),
+                        "tmpl_idx": t_i1,
+                    },
                 )
+                draft_docs.append(h1_doc)
                 req_list = [hop1_id]
-                if regime == "lexical_decoy_trap":
+                if regime == "lexical_decoy_trap" and not is_link_tie:
                     hop1_corrob_id = f"q{q_idx}_hop1_corrob"
                     t_c1 = int(rng.integers(0, len(families["hop1"])))
                     draft_docs.append(
@@ -1197,6 +1326,15 @@ def generate_benchmark_instance(
                         )
                     )
                     req_list.append(hop1_corrob_id)
+                elif is_link_tie and bool(rng.integers(0, 2) == 0):
+                    draft_docs.append(
+                        _DraftDoc(
+                            tmp_id=f"q{q_idx}_hop1_dup",
+                            text=h1_doc.text,
+                            kind="evidence",
+                            metadata={**h1_doc.metadata, "verbatim_copy": True},
+                        )
+                    )
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
@@ -1211,19 +1349,40 @@ def generate_benchmark_instance(
                     )
                 )
                 req_list.append(hop2_id)
+                # W1e: Precision negative example (second consumer sharing the same bridge with its own value)
+                if regime == "clean_multihop" and len(yr_pair) >= 3:
+                    peer_root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
+                    peer_yr, _ = _format_metric("year", "", yr_pair[2])
+                    draft_docs.append(
+                        _mk_bg_precision_doc(
+                            f"q{q_idx}_shared_link",
+                            _format_link_claim(template_split, int(rng.integers(0, 4)), peer_root, bridge),
+                            {"precision_distractor": "shared_component_link"},
+                        )
+                    )
+                    draft_docs.append(
+                        _mk_bg_precision_doc(
+                            f"q{q_idx}_shared_val",
+                            _format_value_claim(template_split, int(rng.integers(0, 4)), peer_root, "year", peer_yr),
+                            {"precision_distractor": "shared_component_val"},
+                        )
+                    )
                 question = f"What release year is reported for the platform that {root} operates on?"
-                q_type = "temporal"
+                q_type = "null" if is_link_tie else "temporal"
                 req_ids = tuple(req_list)
                 seed_ents = (root,)
                 decoy_roots = [root]
                 decoy_pred = "year"
+                if is_link_tie:
+                    gold_val = None  # type: ignore[assignment]
+                    gold_aliases = ()
 
             else:
                 a1, a2 = _sample_unique_names(rng, 2, _ROOT_SUFFIXES, used_names)
                 b1, b2 = _sample_unique_names(rng, 2, _BRIDGE_SUFFIXES, used_names)
                 v1, v2 = _sample_distinct_values(rng, low, high, step, 2)
-                v1_str, _ = _format_metric(pred, unit, v1)
-                v2_str, _ = _format_metric(pred, unit, v2)
+                v1_str, _ = _format_metric(pred, unit, v1, use_decimal=use_dec, use_thousands=use_th)
+                v2_str, _ = _format_metric(pred, unit, v2, use_decimal=use_dec, use_thousands=use_th)
                 ask_lower = bool(rng.integers(0, 2) == 0)
                 gold_val = (a1 if v1 < v2 else a2) if ask_lower else (a1 if v1 > v2 else a2)
                 cmp_word = "lower" if ask_lower else "higher"
@@ -1280,6 +1439,14 @@ def generate_benchmark_instance(
                         ),
                     ]
                 )
+                # W1e: Precision negative example (neutral non-metric co-mention of both compared systems)
+                if regime == "clean_multihop":
+                    cm_s = families["comention"][int(rng.integers(0, 4))].format(e1=a1, e2=a2)
+                    draft_docs.append(
+                        _mk_bg_precision_doc(
+                            f"q{q_idx}_comention", cm_s, {"precision_distractor": "comparison_comention"}
+                        )
+                    )
                 question = f"Which system has {cmp_word} {pred}: {a1} or {a2}?"
                 q_type = "comparison"
                 req_ids = (h1a, h1b, h2a, h2b)
@@ -1290,8 +1457,8 @@ def generate_benchmark_instance(
             if regime == "lexical_decoy_trap":
                 n_dec_for_q = 6
                 red_herrings = _sample_unique_names(rng, n_dec_for_q, _BRIDGE_SUFFIXES, used_names)
-                # V3: Sample false-chain decoys from the EXACT SAME hop1/hop2 template pool and
-                # INDEPENDENT 2024 dates (false link newer ~50% of the time; pairwise AUROC <= 0.65).
+                # V3 & W2b: Same hop1/hop2 pool, independent 2024 dates, PLUS random verbatim copies
+                # so raw doc count on true vs false has AUROC ~0.50 (copies must be deduplicated!).
                 start_plain = 0
                 if decoy_wrong_val is not None and len(decoy_roots) == 1:
                     rh_false = red_herrings[0]
@@ -1301,25 +1468,40 @@ def generate_benchmark_instance(
                     t_dec1 = int(rng.integers(0, len(families["hop1"])))
                     h1_dec_t = families["hop1"][t_dec1]
                     h2_dec_t = families["hop2"][int(rng.integers(0, len(families["hop2"])))]
-                    draft_docs.append(
-                        _mk_doc(
-                            fl_id,
-                            h1_dec_t.format(
-                                claim=_format_link_claim(template_split, int(rng.integers(0, 4)), decoy_roots[0], rh_false),
-                                root=decoy_roots[0],
-                                bridge=rh_false,
-                                date_clause=_format_date_clause(rng, dt_false_link),
-                            ),
-                            "lexical_decoy",
-                            {
-                                "target_root": decoy_roots[0],
-                                "predicate": decoy_pred,
-                                "false_chain": True,
-                                "date": dt_false_link.isoformat(),
-                                "tmpl_idx": t_dec1,
-                            },
-                        )
+                    fl_doc = _mk_doc(
+                        fl_id,
+                        h1_dec_t.format(
+                            claim=_format_link_claim(template_split, int(rng.integers(0, 4)), decoy_roots[0], rh_false),
+                            root=decoy_roots[0],
+                            bridge=rh_false,
+                            date_clause=_format_date_clause(rng, dt_false_link),
+                        ),
+                        "lexical_decoy",
+                        {
+                            "target_root": decoy_roots[0],
+                            "predicate": decoy_pred,
+                            "false_chain": True,
+                            "date": dt_false_link.isoformat(),
+                            "tmpl_idx": t_dec1,
+                        },
                     )
+                    draft_docs.append(fl_doc)
+                    # Add verbatim copies of false-link doc so raw doc-count difference is chance (AUROC ~0.50)
+                    if not is_link_tie:
+                        n_fl_copies = int(rng.choice([0, 1, 2], p=[0.25, 0.50, 0.25]))
+                    else:
+                        n_fl_copies = int(rng.integers(0, 2))
+                    for c_i in range(n_fl_copies):
+                        dup_id = f"q{q_idx}_lexdec_dup_{c_i}"
+                        q_decoys.append(dup_id)
+                        draft_docs.append(
+                            _DraftDoc(
+                                tmp_id=dup_id,
+                                text=fl_doc.text,
+                                kind="lexical_decoy",
+                                metadata={**fl_doc.metadata, "verbatim_copy": True},
+                            )
+                        )
                     draft_docs.append(
                         _mk_doc(
                             fv_id,
@@ -1369,7 +1551,7 @@ def generate_benchmark_instance(
                     distractor_tmp_ids=tuple(q_decoys),
                     contradictory_tmp_pairs=(),
                     seed_entities=seed_ents,
-                    metadata={"predicate": decoy_pred},
+                    metadata={"predicate": decoy_pred, "is_link_tie": is_link_tie},
                 )
             )
 
