@@ -337,6 +337,42 @@ TEMPLATE_FAMILIES_DEV: dict[str, tuple[str, ...]] = {
         "Old fixture readings have been superseded.",
         "Earlier lab values were superseded.",
     ),
+    "q_one": (
+        "What is the {pred} of the subsystem used by {root}?",
+        "What {pred} is reported for the unit operated by {root}?",
+        "What is the measured {pred} of the module that {root} relies on?",
+        "Report the {pred} of the component connected to {root}.",
+    ),
+    "q_deep": (
+        "What is the {pred} of the hardware unit behind the subsystem used by {root}?",
+        "What {pred} is recorded for the base component beneath the module used by {root}?",
+        "What is the {pred} of the core element under the platform that {root} operates on?",
+        "Report the {pred} of the device backing the unit that {root} relies on.",
+    ),
+    "q_year": (
+        "What release year is reported for the platform that {root} operates on?",
+        "In what year was the subsystem used by {root} released?",
+        "What is the launch year of the unit that {root} relies on?",
+        "Give the deployment year of the component connected to {root}.",
+    ),
+    "q_cmp_low": (
+        "Which system has lower {pred}: {a} or {b}?",
+        "Between {a} and {b}, which achieves smaller {pred}?",
+        "Which of {a} or {b} records the minimum {pred}?",
+        "Compare {a} and {b}: which has less {pred}?",
+    ),
+    "q_cmp_high": (
+        "Which system has higher {pred}: {a} or {b}?",
+        "Between {a} and {b}, which achieves larger {pred}?",
+        "Which of {a} or {b} records the maximum {pred}?",
+        "Compare {a} and {b}: which has greater {pred}?",
+    ),
+    "q_latest": (
+        "What is the latest measured {pred} of the subsystem used by {root}?",
+        "What is the most recent {pred} reported for the unit that {root} relies on?",
+        "What is the current {pred} of the module operated by {root}?",
+        "Give the updated {pred} for the component connected to {root}.",
+    ),
 }
 
 TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
@@ -417,6 +453,42 @@ TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
         "Older bay snapshots have been superseded.",
         "Previous test figures were superseded.",
         "Initial bay values have been superseded.",
+    ),
+    "q_one": (
+        "What {pred} does the layer powering {root} achieve?",
+        "Tell me the {pred} of the engine supporting {root}.",
+        "Which {pred} figure applies to {root}'s backing subsystem?",
+        "Find the {pred} recorded for the unit serving {root}.",
+    ),
+    "q_deep": (
+        "What is the {pred} of the subcomponent feeding the layer powering {root}?",
+        "Tell me the {pred} of the chip beneath the engine supporting {root}.",
+        "What {pred} does the hardware behind {root}'s backing module record?",
+        "Find the {pred} of the part under the unit serving {root}.",
+    ),
+    "q_year": (
+        "Which year marks the release of the layer powering {root}?",
+        "Tell me the release year for the engine supporting {root}.",
+        "What year is logged for {root}'s backing subsystem?",
+        "Find the launch year of the unit serving {root}.",
+    ),
+    "q_cmp_low": (
+        "Which platform posts the lowest {pred}, {a} or {b}?",
+        "Tell me whether {a} or {b} has the smaller {pred}.",
+        "Of {a} and {b}, which delivers lower {pred}?",
+        "Comparing {a} against {b}, which one yields least {pred}?",
+    ),
+    "q_cmp_high": (
+        "Which platform posts the highest {pred}, {a} or {b}?",
+        "Tell me whether {a} or {b} has the larger {pred}.",
+        "Of {a} and {b}, which delivers higher {pred}?",
+        "Comparing {a} against {b}, which one yields most {pred}?",
+    ),
+    "q_latest": (
+        "What is the newest {pred} figure for the layer powering {root}?",
+        "Tell me the most recent {pred} of the engine supporting {root}.",
+        "Which updated {pred} applies to {root}'s backing subsystem?",
+        "Find the latest {pred} logged for the unit serving {root}.",
     ),
 }
 
@@ -503,6 +575,42 @@ TEMPLATE_FAMILIES_HELDOUT2: dict[str, tuple[str, ...]] = {
         "Past chamber estimates were superseded.",
         "Prior rack logs have been superseded.",
         "Earlier bay counts were superseded.",
+    ),
+    "q_one": (
+        "Show the {pred} for the substrate hosting {root}.",
+        "What {pred} value belongs to the tier that {root} runs on?",
+        "What is the {pred} logged for {root}'s compute module?",
+        "Identify the {pred} of the hardware backing {root}.",
+    ),
+    "q_deep": (
+        "Show the {pred} for the device behind the substrate hosting {root}.",
+        "What {pred} belongs to the element beneath the tier that {root} runs on?",
+        "What is the {pred} of the board supporting {root}'s compute module?",
+        "Identify the {pred} of the block under the hardware backing {root}.",
+    ),
+    "q_year": (
+        "Show the release year for the substrate hosting {root}.",
+        "What year was the tier that {root} runs on introduced?",
+        "What is the published year of {root}'s compute module?",
+        "Identify the deployment year of the hardware backing {root}.",
+    ),
+    "q_cmp_low": (
+        "Show which has the smallest {pred}: {a} or {b}.",
+        "Which one reaches a lower {pred} between {a} and {b}?",
+        "Identify whether {a} or {b} maintains less {pred}.",
+        "Between {a} and {b}, name the system with minimum {pred}.",
+    ),
+    "q_cmp_high": (
+        "Show which has the largest {pred}: {a} or {b}.",
+        "Which one reaches a higher {pred} between {a} and {b}?",
+        "Identify whether {a} or {b} maintains greater {pred}.",
+        "Between {a} and {b}, name the system with maximum {pred}.",
+    ),
+    "q_latest": (
+        "Show the latest {pred} for the substrate hosting {root}.",
+        "What is the current {pred} of the tier that {root} runs on?",
+        "What is the newest {pred} logged for {root}'s compute module?",
+        "Identify the most recent {pred} of the hardware backing {root}.",
     ),
 }
 
@@ -974,7 +1082,9 @@ def generate_benchmark_instance(
                     )
                 )
 
-            question = f"What is the latest measured {pred} of the subsystem used by {root}?"
+            question = families["q_latest"][int(rng.integers(0, len(families["q_latest"])))].format(
+                pred=pred, root=root
+            )
             draft_queries.append(
                 _DraftQuery(
                     query_id=q_id,
@@ -1056,7 +1166,9 @@ def generate_benchmark_instance(
                     )
                 )
 
-            question = f"What is the {pred} of the subsystem used by {root}?"
+            question = families["q_one"][int(rng.integers(0, len(families["q_one"])))].format(
+                pred=pred, root=root
+            )
             draft_queries.append(
                 _DraftQuery(
                     query_id=q_id,
@@ -1227,7 +1339,9 @@ def generate_benchmark_instance(
                                 {"precision_distractor": "root_own_val"},
                             )
                         )
-                question = f"What is the {pred} of the subsystem used by {root}?"
+                question = families["q_one"][int(rng.integers(0, len(families["q_one"])))].format(
+                    pred=pred, root=root
+                )
                 q_type: QueryType = "null" if is_link_tie else "inference"
                 req_ids: tuple[str, ...] = tuple(req_list)
                 seed_ents: tuple[str, ...] = (root,)
@@ -1337,7 +1451,9 @@ def generate_benchmark_instance(
                             {"precision_distractor": "mid_own_val"},
                         )
                     )
-                question = f"What is the {pred} of the underlying hardware component used by {root}?"
+                question = families["q_deep"][int(rng.integers(0, len(families["q_deep"])))].format(
+                    pred=pred, root=root
+                )
                 q_type = "null" if is_link_tie else "inference"
                 req_ids = tuple(req_list)
                 seed_ents = (root,)
@@ -1443,7 +1559,9 @@ def generate_benchmark_instance(
                             {"precision_distractor": "shared_component_val"},
                         )
                     )
-                question = f"What release year is reported for the platform that {root} operates on?"
+                question = families["q_year"][int(rng.integers(0, len(families["q_year"])))].format(
+                    root=root
+                )
                 q_type = "null" if is_link_tie else "temporal"
                 req_ids = tuple(req_list)
                 seed_ents = (root,)
@@ -1471,7 +1589,7 @@ def generate_benchmark_instance(
                         v2_str = f"{v2_num * u_mult:.6g} {u_alt}"
                 ask_lower = bool(rng.integers(0, 2) == 0)
                 gold_val = (a1 if v1 < v2 else a2) if ask_lower else (a1 if v1 > v2 else a2)
-                cmp_word = "lower" if ask_lower else "higher"
+                cmp_role = "q_cmp_low" if ask_lower else "q_cmp_high"
                 gold_aliases = (gold_val,)
 
                 h1a, h1b, h2a, h2b = f"q{q_idx}_h1a", f"q{q_idx}_h1b", f"q{q_idx}_h2a", f"q{q_idx}_h2b"
@@ -1536,7 +1654,9 @@ def generate_benchmark_instance(
                             pair_entities=(a1, a2),
                         )
                     )
-                question = f"Which system has {cmp_word} {pred}: {a1} or {a2}?"
+                question = families[cmp_role][int(rng.integers(0, len(families[cmp_role])))].format(
+                    pred=pred, a=a1, b=a2
+                )
                 q_type = "comparison"
                 req_ids = (h1a, h1b, h2a, h2b)
                 seed_ents = (a1, a2)
