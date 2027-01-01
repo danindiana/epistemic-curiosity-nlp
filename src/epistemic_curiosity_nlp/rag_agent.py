@@ -501,8 +501,17 @@ _NON_LINK_ING_WORDS: frozenset[str] = frozenset(
         "testing",
         "following",
         "including",
+        "excluding",
         "regarding",
+        "concerning",
+        "considering",
+        "assuming",
         "according",
+        "during",
+        "pending",
+        "beginning",
+        "ending",
+        "starting",
         "achieving",
         "delivering",
         "yielding",
@@ -514,6 +523,170 @@ _NON_LINK_ING_WORDS: frozenset[str] = frozenset(
         "finding",
         "giving",
         "identifying",
+    }
+)
+# Round-10 D4: Words that are plain grammatical/framing words immediately before a metric
+# in a question (anything else immediately before the metric is preserved as a qualifier!).
+_PLAIN_PRE_METRIC_WORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "this",
+        "that",
+        "these",
+        "those",
+        "its",
+        "their",
+        "our",
+        "your",
+        "his",
+        "her",
+        "my",
+        "which",
+        "what",
+        "whose",
+        "any",
+        "each",
+        "every",
+        "some",
+        "no",
+        "latest",
+        "recent",
+        "newest",
+        "current",
+        "updated",
+        "measured",
+        "recorded",
+        "reported",
+        "logged",
+        "observed",
+        "final",
+        "verified",
+        "confirmed",
+        "official",
+        "actual",
+        "true",
+        "overall",
+        "total",
+        "published",
+        "release",
+        "launch",
+        "deployment",
+        "lower",
+        "lowest",
+        "higher",
+        "highest",
+        "smaller",
+        "smallest",
+        "larger",
+        "largest",
+        "greater",
+        "greatest",
+        "less",
+        "least",
+        "more",
+        "most",
+        "faster",
+        "fastest",
+        "quicker",
+        "quickest",
+        "slower",
+        "slowest",
+        "better",
+        "best",
+        "worse",
+        "worst",
+        "shorter",
+        "shortest",
+        "longer",
+        "longest",
+        "of",
+        "for",
+        "in",
+        "on",
+        "at",
+        "with",
+        "by",
+        "to",
+        "from",
+        "about",
+        "into",
+        "is",
+        "was",
+        "are",
+        "were",
+        "be",
+        "has",
+        "have",
+        "had",
+        "does",
+        "do",
+        "did",
+        "and",
+        "or",
+        "much",
+        "many",
+        "tell",
+        "show",
+        "find",
+        "give",
+        "report",
+        "identify",
+        "check",
+        "return",
+        "fetch",
+        "get",
+        "compare",
+        "comparing",
+        "between",
+    }
+)
+_COMPONENT_FALLBACK_NOUNS: frozenset[str] = frozenset(
+    {
+        "subsystem",
+        "component",
+        "module",
+        "unit",
+        "chip",
+        "board",
+        "engine",
+        "backend",
+        "backbone",
+        "substrate",
+        "platform",
+        "layer",
+        "tier",
+        "core",
+        "node",
+        "rack",
+        "chassis",
+        "card",
+        "part",
+        "piece",
+        "hardware",
+        "dependency",
+        "provider",
+        "host",
+        "server",
+        "device",
+        "machine",
+        "processor",
+        "accelerator",
+        "controller",
+        "box",
+        "cabinet",
+        "enclosure",
+        "assembly",
+        "stack",
+        "fabric",
+        "element",
+        "block",
+        "stage",
+        "driver",
+        "worker",
+        "service",
+        "system",
     }
 )
 
@@ -531,10 +704,14 @@ def _pred_matches(claim_pred: str, target_pred: str | None) -> bool:
     tp = "_".join(tp_parts)
     if cp == tp:
         return True
-    # Round-8 B10 / Round-9 C10: Any sub-mode/statistical qualifier (idle, peak, maximum,
-    # minimum, average, sleep, read, write, p95, p99, etc.) requires exact predicate equality!
-    if any(p in _SUBMODE_QUALIFIERS for p in cp_parts) or any(
-        p in _SUBMODE_QUALIFIERS for p in tp_parts
+    # Round-8 B10 / Round-9 C10 / Round-10 D4: Whenever EITHER predicate carries a qualifier
+    # attached to a known scalar metric (e.g. 'idle_power', 'p999_latency', 'worst_case_latency',
+    # 'maximum_latency', 'heavy_load_latency'), require exact normalized predicate equality!
+    if (
+        (len(cp_parts) >= 2 and cp_parts[-1] in _KNOWN_PREDICATES)
+        or (len(tp_parts) >= 2 and tp_parts[-1] in _KNOWN_PREDICATES)
+        or any(p in _SUBMODE_QUALIFIERS for p in cp_parts)
+        or any(p in _SUBMODE_QUALIFIERS for p in tp_parts)
     ):
         return False
     # Allow safe multi-word overlap (e.g., "operating_temperature" vs "temperature", "purchase_cost" vs "cost")
@@ -707,23 +884,54 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
         steps += 1
 
     # 1. Possessive chain rooted at R: "R's <non-metric noun>" (and nested "R's X's Y")
-    poss_m = re.search(rf"\b{r_esc}'s\s+([a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*)?)", q_low)
+    #    Skip direct metric possessives with pre-modifiers ("R's measured latency", "R's latest power",
+    #    "R's peak throughput", "R's reported reading") unless a component noun precedes the metric!
+    poss_m = re.search(rf"\b{r_esc}'s\s+([a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*){{0,2}})", q_low)
     if poss_m is not None:
         after_words = poss_m.group(1).split()
-        if after_words and after_words[0] not in pred_words:
+        _direct_metric_nouns = pred_words | {
+            "reading",
+            "readings",
+            "value",
+            "values",
+            "figure",
+            "figures",
+            "result",
+            "results",
+            "number",
+            "numbers",
+            "metric",
+            "metrics",
+            "score",
+            "scores",
+            "measurement",
+            "measurements",
+        }
+        _has_comp_before_metric = False
+        _is_direct_metric_poss = False
+        for w_p in after_words:
+            if w_p in _COMPONENT_FALLBACK_NOUNS or w_p in _COMPONENT_HEAD_NOUNS:
+                _has_comp_before_metric = True
+                break
+            if w_p in _direct_metric_nouns:
+                _is_direct_metric_poss = True
+                break
+        if after_words and (_has_comp_before_metric or not _is_direct_metric_poss):
             steps += 1
             if re.search(rf"\b{r_esc}'s\s+[a-z][a-z0-9_\s-]{{1,24}}?'s\s+[a-z]", q_low):
                 steps += 1
 
     # 2a. Relative clause where R is grammatical subject ("that R runs on", "whatever R runs on",
-    #     "on which R operates", "the cabinet R is mounted in", "the unit R relies on").
+    #     "what R is built from", "on which R operates", "the cabinet R is mounted in", "the unit R relies on").
     #     In a zero-relativizer clause ("the cabinet R is mounted in"), the token immediately before R
     #     must be a noun (NOT a preposition like "by" or "of"!) and R's verb must be finite (s/ed or passive).
     rel_r_subj = re.findall(
-        rf"\b(?:(?:that|which|where|whatever|(?:on|in|through|over|upon|with)\s+which)\s+{r_esc}\s+[a-z]{{2,}}|"
+        rf"\b(?:(?:that|which|where|whatever|(?:on|in|through|over|upon|with|from)\s+which)\s+{r_esc}\s+[a-z]{{2,}}|"
+        rf"(?:what)\s+{r_esc}\s+(?:(?:is|was)\s+[a-z]+(?:ed|en|t)\s+(?:on|by|in|into|onto|atop|with|from|of)|"
+        rf"(?!(?:{'|'.join(sorted(_NON_LINK_REL_VERBS))})\b)[a-z]{{3,}}(?:s|ed)\b)|"
         rf"(?:the|a|an|whatever)\s+(?:[a-z][a-z-]*\s+){{0,3}}"
         rf"(?!(?:by|of|to|for|on|in|with|from|behind|beneath|under|below|inside|within|through|over|upon|at|into|onto|atop)\b)[a-z][a-z-]*\s+"
-        rf"{r_esc}\s+(?:(?:is|was)\s+[a-z]+(?:ed|en|t)\s+(?:on|by|in|into|onto|atop|with)|"
+        rf"{r_esc}\s+(?:(?:is|was)\s+[a-z]+(?:ed|en|t)\s+(?:on|by|in|into|onto|atop|with|from)|"
         rf"(?!(?:{'|'.join(sorted(_NON_LINK_REL_VERBS))})\b)[a-z]{{3,}}(?:s|ed)\b))",
         q_low,
     )
@@ -739,15 +947,39 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
             steps += 1
 
     # 3. Past-participial passive link phrases: "<V-ed/en/t> (by|to|on|onto|atop|in|into|with) (the|a|an|<R>)"
-    #    Exclude reporting/measurement participles ("reported", "measured", "recorded", etc.).
-    past_link_matches = re.findall(
+    #    Exclude reporting/measurement/appearance participles ("reported", "measured", "appeared", etc.)
+    #    AND skip any verb immediately preceded by a metric/reading noun ("what latency appeared in the sheet").
+    _metric_or_reading_prev = pred_words | {
+        "reading",
+        "readings",
+        "value",
+        "values",
+        "figure",
+        "figures",
+        "result",
+        "results",
+        "number",
+        "numbers",
+        "metric",
+        "metrics",
+        "score",
+        "scores",
+        "measurement",
+        "measurements",
+    }
+    for pm_link in re.finditer(
         r"\b(?!reported\b|recorded\b|logged\b|measured\b|observed\b|listed\b|noted\b|published\b|"
         r"released\b|introduced\b|updated\b|verified\b|confirmed\b|stated\b|shown\b|given\b|"
-        r"found\b|obtained\b|collected\b|tested\b|evaluated\b|benchmarked\b)"
+        r"found\b|obtained\b|collected\b|tested\b|evaluated\b|benchmarked\b|"
+        r"appeared\b|printed\b|posted\b|written\b|cited\b|entered\b|captured\b|displayed\b|"
+        r"presented\b|documented\b|achieved\b|attained\b|reached\b|saved\b|sent\b|submitted\b)"
         rf"([a-z]{{2,}}(?:ed|en|t))\s+(?:by|to|on|onto|atop|in|into|with)\s+(?:the\s+|a\s+|an\s+|{r_esc}\b)",
         q_low,
-    )
-    steps += len(past_link_matches)
+    ):
+        before_verb = re.findall(r"[a-z]+", q_low[: pm_link.start()])
+        if before_verb and before_verb[-1] in _metric_or_reading_prev:
+            continue
+        steps += 1
 
     # 4. Present-participial active links: "<V-ing> (the|a|an|<R>)"
     for ing_m in re.finditer(
@@ -842,21 +1074,28 @@ def _parse_question(question: str) -> _ParsedQuestion:
         else:
             entities.append(_NO_ENTITY_TOKEN)
 
-    # 2. Detect comparison mode strictly when >= 2 entities are present (Round-8 B2:
-    #    1-entity questions like "Which latency reading ... is the most recent?" are NEVER comparisons!)
+    # 2. Detect comparison mode strictly when >= 2 entities are present (Round-8 B2 / Round-10 D2):
+    #    1-entity questions like "Which latency reading ... is the most recent?" are NEVER comparisons,
+    #    and >= 2-entity questions with unrecognized comparative words MUST abstain rather than return a number!
     comparison_mode: str | None = None
-    is_cmp_q = len(entities) >= 2 and (
-        ("which" in q_low)
-        or (" or " in q_low)
-        or bool(re.search(r"\b(?:compare|comparing|between|versus|vs\.?)\b", q_low))
+    is_cmp_q = len(entities) >= 2
+    has_other_cmp_dir = bool(
+        re.search(
+            r"\b(?:lower|lowest|higher|highest|smaller|smallest|larger|largest|greater|greatest|"
+            r"less|least|more|most|faster|fastest|quicker|quickest|slower|slowest|better|best|"
+            r"worse|worst|shorter|shortest|longer|longest|ahead|leads?|wins?|beats?|outperforms?)\b",
+            q_low,
+        )
     )
 
-    # 3. Resolve target predicate by EARLIEST valid occurrence (Round-8 B2 & B10):
+    # 3. Resolve target predicate by EARLIEST valid occurrence (Round-8 B2/B10, Round-10 D4):
     #    - Ignore temporal 'last year' / 'this year' / 'per year'
     #    - Ignore metric words acting as modifiers of hardware nouns ('power unit', 'memory module')
     #    - Handle 'memory bandwidth' -> 'bandwidth'
-    #    - Preserve physical sub-mode qualifiers ('idle power' -> 'idle_power', 'p99 latency' -> 'p99_latency')
+    #    - Treat ANY unknown non-framing modifier immediately before the metric ('p999', 'worst-case',
+    #      '95th percentile', 'idle', 'peak', 'minimum', etc.) as an exact-match qualifier!
     metric_candidates: list[tuple[int, str]] = []
+    ent_lows = {e.lower() for e in entities}
 
     mb_m = re.search(r"\bmemory\s+bandwidth\b", q_low)
     mb_span = (mb_m.start(), mb_m.end()) if mb_m is not None else None
@@ -890,24 +1129,46 @@ def _parse_question(question: str) -> _ParsedQuestion:
             if nxt_w in _COMPOUND_METRIC_HEADS:
                 metric_candidates.append((pm.start(), _UNKNOWN_PRED_TOKEN))
                 continue
-            # Physical/statistical sub-mode qualifier ("idle power" -> "idle_power",
-            # "maximum latency" -> "maximum_latency", "average latency" -> "average_latency").
-            # In multi-entity comparisons ("Which has minimum latency: A or B?"), "min"/"max"
-            # denotes the comparison direction rather than a sub-mode qualifier!
-            prev_w_m = re.search(r"([a-z0-9_-]+)$", before_head.rstrip())
-            if prev_w_m is not None and prev_w_m.group(1) in _SUBMODE_QUALIFIERS:
-                q_word = _canon_qualifier(prev_w_m.group(1))
-                if is_cmp_q and q_word in {"minimum", "maximum"}:
-                    metric_candidates.append((pm.start(), pred))
-                else:
-                    metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
-                continue
-            # Also check post-nominal qualifier in 1-entity question ("power when idle", "power in sleep mode")
+            # Round-10 D4: Check pre-metric modifier immediately before pred (separated by whitespace only,
+            # no punctuation). Handles both known qualifiers ('idle', 'minimum', 'maximum') AND unseen
+            # modifiers ('p999', 'worst-case', '95th percentile', 'steady-state')!
+            before_no_sp = before_head.rstrip()
+            if before_no_sp and not before_no_sp.endswith((",", ":", ";", "?", "!", ".", "'s")):
+                # Check two-word percentile qualifier ("95th percentile latency")
+                pct_m = re.search(r"\b(\d+(?:st|nd|rd|th))\s+percentile$", before_no_sp)
+                if pct_m is not None:
+                    metric_candidates.append((pm.start(), f"{pct_m.group(1)}_percentile_{pred}"))
+                    continue
+                prev_w_m = re.search(r"([a-z0-9][a-z0-9_-]*)$", before_no_sp)
+                if prev_w_m is not None:
+                    raw_prev = prev_w_m.group(1)
+                    if raw_prev in _SUBMODE_QUALIFIERS:
+                        q_word = _canon_qualifier(raw_prev)
+                        # Only treat min/max as comparison direction if NO other comparison direction word exists!
+                        if is_cmp_q and q_word in {"minimum", "maximum"} and not has_other_cmp_dir:
+                            metric_candidates.append((pm.start(), pred))
+                        else:
+                            metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
+                        continue
+                    # Unknown modifier before metric (e.g. 'p999', 'worst-case', 'steady-state', 'loaded')
+                    if raw_prev not in _PLAIN_PRE_METRIC_WORDS and raw_prev not in ent_lows:
+                        q_norm_mod = re.sub(r"-+", "_", raw_prev)
+                        metric_candidates.append((pm.start(), f"{q_norm_mod}_{pred}"))
+                        continue
+            # Post-nominal qualifier in 1-entity question ("power when idle", "power in sleep mode",
+            # "latency under heavy load")
             if not is_cmp_q:
                 post_qm = _POST_QUALIFIER_Q_RE.search(after_tail[:48])
                 if post_qm is not None:
                     q_word = _canon_qualifier(post_qm.group(1))
                     metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
+                    continue
+                load_qm = re.search(
+                    r"\bunder\s+(heavy|light|full|partial|half|zero|stress|burst|sustained|peak|idle)\s+load\b",
+                    after_tail[:64],
+                )
+                if load_qm is not None:
+                    metric_candidates.append((pm.start(), f"{load_qm.group(1)}_load_{pred}"))
                     continue
             metric_candidates.append((pm.start(), pred))
 
@@ -932,60 +1193,62 @@ def _parse_question(question: str) -> _ParsedQuestion:
             target_pred = _UNKNOWN_PRED_TOKEN
 
     if is_cmp_q:
-        has_fast = bool(re.search(r"\b(?:faster|fastest)\b", q_low))
+        base_tp = target_pred.split("_")[-1] if target_pred else None
+        has_fast = bool(re.search(r"\b(?:faster|fastest|quicker|quickest)\b", q_low))
         has_slow = bool(re.search(r"\b(?:slower|slowest)\b", q_low))
-        has_better = bool(re.search(r"\b(?:better|best)\b", q_low))
-        has_worse = bool(re.search(r"\b(?:worse|worst)\b", q_low))
+        has_better = bool(re.search(r"\b(?:better|best|ahead|leads?|wins?|beats?|outperforms?)\b", q_low))
+        has_worse = bool(re.search(r"\b(?:worse|worst|trails?|lags?)\b", q_low))
         has_min_word = bool(
-            re.search(r"\b(?:lower|lowest|smaller|smallest|less|least|fewer|fewest|minimum|min|shorter|shortest)\b", q_low)
-        )
+            re.search(r"\b(?:lower|lowest|smaller|smallest|less|least|fewer|fewest|shorter|shortest)\b", q_low)
+        ) or (not has_other_cmp_dir and bool(re.search(r"\b(?:minimum|min)\b", q_low)))
         has_max_word = bool(
-            re.search(r"\b(?:higher|highest|larger|largest|greater|greatest|more|most|maximum|max|longer|longest)\b", q_low)
-        )
+            re.search(
+                r"\b(?:higher|highest|larger|largest|greater|greatest|longer|longest|"
+                r"(?:more|most)\s+(?:latency|throughput|accuracy|power|memory|bandwidth|year))\b",
+                q_low,
+            )
+        ) or (not has_other_cmp_dir and bool(re.search(r"\b(?:maximum|max)\b", q_low)))
         if has_min_word:
             comparison_mode = "min"
         elif has_max_word:
             comparison_mode = "max"
         elif has_fast:
-            comparison_mode = "max" if target_pred in {"throughput", "bandwidth"} else "min"
+            comparison_mode = "max" if base_tp in {"throughput", "bandwidth"} else "min"
         elif has_slow:
-            comparison_mode = "min" if target_pred in {"throughput", "bandwidth"} else "max"
+            comparison_mode = "min" if base_tp in {"throughput", "bandwidth"} else "max"
         elif has_better:
-            comparison_mode = "min" if target_pred in {"latency", "power"} else "max"
+            comparison_mode = "min" if base_tp in {"latency", "power"} else "max"
         elif has_worse:
-            comparison_mode = "max" if target_pred in {"latency", "power"} else "min"
+            comparison_mode = "max" if base_tp in {"latency", "power"} else "min"
 
     tokens = frozenset(t.lower() for t in _WORD_RE.findall(q_norm) if len(t) > 2)
     asks_latest = bool(
         re.search(r"\b(?:latest|most\s+recent|newest|current|currently|updated|now)\b", q_low)
     )
 
+    # Round-10 D2: Opt-IN uncertain-depth fallback ONLY when:
+    #   (1) Exactly 1 system is named (NEVER on >= 2-system questions / unrecognized comparisons!),
+    #   (2) Structural hop count is 0, AND
+    #   (3) The question explicitly references a component/linked part (so direct 0-hop questions
+    #       like "What latency did KestrelNet12 record in the March trial?" NEVER trigger fallback!).
     parse_depth_uncertain = False
-    if comparison_mode is None and entities and entities[0] != _NO_ENTITY_TOKEN:
+    if comparison_mode is None and len(entities) == 1 and entities[0] != _NO_ENTITY_TOKEN:
         requested_hops = _count_structural_hops(q_norm, entities[0], target_pred)
         if requested_hops == 0:
+            q_words = set(re.findall(r"[a-z]+", q_low))
+            has_comp_noun = bool(q_words & _COMPONENT_FALLBACK_NOUNS)
             r_esc_d = re.escape(entities[0].lower())
-            # Explicitly direct questions ask for a metric directly attached to R with no
-            # intervening component noun phrase (must stay strictly depth 0 -> q_direct=100%!).
-            is_explicit_direct = bool(
+            has_free_rel_link = bool(
                 re.search(
-                    rf"\b[a-z0-9_-]+\s+(?:of|for)\s+(?:the\s+)?{r_esc_d}\s*[?.!]?$",
+                    rf"\b(?:(?:of|for|on|in|from|behind|beneath|under)\s+what|whatever|the\s+one|the\s+thing|that\s+which)\s+(?:[a-z]+\s+){{0,2}}{r_esc_d}\b",
                     q_low,
                 )
                 or re.search(
-                    rf"\b{r_esc_d}'s\s+(?:[a-z0-9_-]+\s+)?(?:{'|'.join(_KNOWN_PREDICATES)})\b",
+                    rf"\b{r_esc_d}\b.*\b(?:uses|runs\s+on|operates\s+on|relies\s+on|depends\s+on|is\s+built|was\s+built|is\s+backed|is\s+powered|is\s+hosted|is\s+mounted|talks\s+to|calls|sits\s+on|connects\s+to)\b",
                     q_low,
-                )
-                or re.search(
-                    rf"^(?:is|are|was|were|does|do|did)\s+{r_esc_d}\b",
-                    q_low,
-                )
-                or (
-                    len(q_low.split()) <= 7
-                    and not re.search(rf"\b{r_esc_d}\b.*\b(?:its|that|which|on|by|from)\b", q_low)
                 )
             )
-            if not is_explicit_direct:
+            if has_comp_noun or has_free_rel_link:
                 parse_depth_uncertain = True
     else:
         requested_hops = 0
@@ -1153,7 +1416,11 @@ def _cluster_duplicate_docs(
         if sna and snb and min(len(sna), len(snb)) >= 6:
             s_inter = len(sna & snb)
             s_union = len(sna | snb)
-            if s_union > 0 and (s_inter / s_union) >= 0.90:
+            # Round-10 D1/D7 (K1 & K7): When explicit dates differ, merge symmetric peers ONLY if
+            # they are near-verbatim re-dated copies (Jaccard >= 0.97), NEVER two independent
+            # reports filling out a shared boilerplate form with different dates and sentences!
+            pair_thresh = 0.97 if (da is not None and db is not None and da != db) else 0.90
+            if s_union > 0 and (s_inter / s_union) >= pair_thresh:
                 return True
         if da is not None and db is not None and da != db:
             return False
@@ -1175,12 +1442,23 @@ def _cluster_duplicate_docs(
         return False
 
     def _forward_of(cand: str, anchor: str) -> bool:
+        # Round-10 D1/D7 (K1 & K7):
+        # - Short 1-line notes (< 10 date-stripped shingles) NEVER become forwarding anchors (C1).
+        # - Wrapped forwards of substantive originals (>= 10 shingles) merge by date-stripped
+        #   containment >= 0.85 whether same-date, undated, OR re-dated (K1)!
+        # - When both documents carry DIFFERENT explicit dates, require genuine wrapping asymmetry
+        #   (cand strictly longer by >= 3 shingles from added header/footer, OR >= 0.98 containment)
+        #   so two independent equal-length form reports on different dates stay separate (K7)!
         x, y = sh_nodate_map[cand], sh_nodate_map[anchor]
-        if len(y) < 20:
+        if len(y) < 10:
             return False
-        if dt_map[cand] != dt_map[anchor]:
+        containment = len(x & y) / len(y)
+        if containment < 0.85:
             return False
-        return (len(x & y) / len(y)) >= 0.85
+        da, db = dt_map[cand], dt_map[anchor]
+        if da is not None and db is not None and da != db:
+            return (len(x) >= len(y) + 3) or (containment >= 0.98)
+        return True
 
     clusters: list[list[str]] = []
     # Inverted index on rare/first shingles for fast candidate lookup when len(ordered) > 64
@@ -1685,6 +1963,14 @@ def _compute_belief_state(
                 alpha_map[e] = 0.25 + (0.35 * root_weights[e] if e in root_vals else 0.0)
             # Round-8 B4: NEVER guess a comparison when any compared entity is missing a value!
             best_candidate = None
+    elif len(parsed_q.question_entities) >= 2:
+        # Round-10 D2 (K2a): >= 2 systems named with no recognized comparison direction MUST abstain
+        # rather than returning a numeric value for the first system!
+        comparison_complete = False
+        has_chain_answer = False
+        best_candidate = None
+        for e in parsed_q.question_entities:
+            alpha_map[e] = 0.25
     else:
         alpha_map[_KEY_OTHER] = 0.25
 
@@ -1696,38 +1982,36 @@ def _compute_belief_state(
                     continue
                 supp_map = root_edge_support.get(root, {})
                 if parsed_q.parse_depth_uncertain:
-                    # Round-9 C5: Uncertain-depth question fallback — prefer root depth 0 if present,
-                    # otherwise check linked components (depth >= 1) and answer ONLY if one unambiguous
-                    # linked component carries the metric (raising uncertainty slightly).
+                    # Round-10 D2 (K2c): NEVER prefer the root's own reading on an uncertain parse!
+                    # If both the root and a linked component have readings (ambiguous target), abstain.
+                    # Only answer when root has NO own reading AND one unambiguous linked component
+                    # carries the metric (with discounted Dirichlet strength).
                     d0_claims = [
-                        (c, 0, 1)
+                        c
                         for sub_key, depth in reachable_per_root.get(root, {}).items()
                         if depth == 0
                         for c in target_claims_by_subj.get(sub_key, ())
+                        if c.polarity > 0.0 and not c.is_deprecated
+                    ]
+                    linked_cands = [
+                        (c, depth, supp_map.get(sub_key, 1))
+                        for sub_key, depth in reachable_per_root.get(root, {}).items()
+                        if depth >= 1
+                        for c in target_claims_by_subj.get(sub_key, ())
                         if c.polarity > 0.0
                     ]
-                    if d0_claims:
-                        chain_claims.extend(d0_claims)
-                    else:
-                        linked_cands = [
-                            (c, depth, supp_map.get(sub_key, 1))
-                            for sub_key, depth in reachable_per_root.get(root, {}).items()
-                            if depth >= 1
-                            for c in target_claims_by_subj.get(sub_key, ())
-                            if c.polarity > 0.0
+                    if linked_cands and not has_tied_link_conflict:
+                        corr_linked = [
+                            item
+                            for item in linked_cands
+                            if _norm_key(item[0].subject) not in under_corroborated_bridges
                         ]
-                        if linked_cands and not has_tied_link_conflict:
-                            corr_linked = [
-                                item
-                                for item in linked_cands
-                                if _norm_key(item[0].subject) not in under_corroborated_bridges
-                            ]
-                            if corr_linked:
-                                linked_cands = corr_linked
-                        linked_subjs = {_norm_key(c.subject) for c, _, _ in linked_cands}
-                        if len(linked_subjs) == 1:
-                            chain_claims.extend(linked_cands)
-                            used_uncertain_link_fallback = True
+                        if corr_linked:
+                            linked_cands = corr_linked
+                    linked_subjs = {_norm_key(c.subject) for c, _, _ in linked_cands}
+                    if not d0_claims and len(linked_subjs) == 1:
+                        chain_claims.extend(linked_cands)
+                        used_uncertain_link_fallback = True
                 else:
                     for sub_key, depth in reachable_per_root.get(root, {}).items():
                         # Round-7 A2 / Round-8 B2: Exact structural hop-depth matching (0, 1, 2, 3, ...)!

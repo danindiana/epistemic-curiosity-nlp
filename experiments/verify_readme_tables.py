@@ -379,16 +379,21 @@ def verify_readme(repo_root: pathlib.Path) -> list[str]:
                 f"MISMATCH protocol_version: manifest={manifest.get('protocol_version')!r} pyproject=v{vm.group(1)}"
             )
 
-    # Verify preregistration.json SHA-256 when present
+    # Validate preregistration_sha256 format (64-char non-zero hex) AND file match when present (Round-10 D8/K8)
+    p_sha = str(manifest.get("preregistration_sha256", ""))
+    if not re.fullmatch(r"[0-9a-f]{64}", p_sha) or set(p_sha) <= {"0"}:
+        errors.append(f"INVALID results/manifest.json: malformed preregistration_sha256 {p_sha!r}.")
     prereg_p = repo_root / "preregistration.json"
     if prereg_p.exists():
         actual_prereg_sha = hashlib.sha256(prereg_p.read_bytes()).hexdigest()
-        if manifest.get("preregistration_sha256") != actual_prereg_sha:
+        if p_sha != actual_prereg_sha:
             errors.append(
-                f"MISMATCH preregistration_sha256: manifest={str(manifest.get('preregistration_sha256'))[:12]} actual={actual_prereg_sha[:12]}"
+                f"MISMATCH preregistration_sha256: manifest={p_sha[:12]} actual={actual_prereg_sha[:12]}"
             )
 
-    # Verify results/heldout_run.log hash and header consistency when recorded in manifest (C2/C8)
+    summary = json.loads((repo_root / "results/aggregated_summary.json").read_text(encoding="utf-8"))
+
+    # Verify results/heldout_run.log hash, banner, AND recomputed method summary lines against JSON (C2/C8/D8)
     log_sha_exp = manifest.get("heldout_run_log_sha256")
     log_path = repo_root / "results/heldout_run.log"
     if log_sha_exp:
@@ -406,6 +411,19 @@ def verify_readme(repo_root: pathlib.Path) -> list[str]:
                 errors.append("MISMATCH results/heldout_run.log missing current protocol_version banner.")
             if isinstance(git_info, dict) and str(git_info.get("git_sha", "")) not in log_txt:
                 errors.append("MISMATCH results/heldout_run.log missing current git_sha.")
+            # Round-10 D8 (K8): Recompute expected method summary lines directly from aggregated_summary.json
+            # for ALL methods across dev/heldout/heldout2 so editing any log number + manifest hash is caught!
+            for sp_name in ("dev", "heldout", "heldout2"):
+                ov = summary.get(sp_name, {}).get("overall_by_method", {})
+                for m_name, m_c in ov.items():
+                    exp_frag = (
+                        f"  {m_name:28s} | cal={100*m_c['calibrated_acc']['mean']:5.1f}% "
+                        f"| wrongAll={m_c['n_wrong_answered']:3d} (ans={m_c['n_wrong_answerable']:3d})"
+                    )
+                    if exp_frag not in log_txt:
+                        errors.append(
+                            f"MISMATCH results/heldout_run.log summary line for {sp_name}/{m_name} differs from JSON."
+                        )
 
     # 2. Deep symbolic_verification.json validation (C8/J6)
     sym = json.loads((repo_root / "results/symbolic_verification.json").read_text(encoding="utf-8"))
@@ -426,7 +444,6 @@ def verify_readme(repo_root: pathlib.Path) -> list[str]:
     ):
         errors.append("INVALID results/symbolic_verification.json: expected >= 5 distinct full SymPy check records with passed=True and non-empty witness.")
 
-    summary = json.loads((repo_root / "results/aggregated_summary.json").read_text(encoding="utf-8"))
     _check_archive_recomputation(repo_root, manifest, summary, errors)
     if errors:
         return errors
@@ -486,6 +503,10 @@ def verify_readme(repo_root: pathlib.Path) -> list[str]:
         if cursor < region_hi:
             unverified_parts.append(readme[cursor:region_hi])
         for chunk in unverified_parts:
+            if re.search(r"<!--\s*auto:", chunk):
+                errors.append("INVALID lowercase '<!-- auto:' marker found in results section.")
+            if re.search(r"<\s*table\b", chunk, re.IGNORECASE):
+                errors.append("STRAY raw HTML <table> found outside AUTO blocks in results section.")
             for ln in chunk.splitlines():
                 if ln.lstrip().startswith("|"):
                     errors.append(f"STRAY Markdown table row found outside AUTO blocks in results section: {ln[:60]!r}")

@@ -488,19 +488,40 @@ def make_budget_pareto_diagram(summary: dict[str, Any], out_path: pathlib.Path) 
 
     ax2 = axes[1]
     _style_ax(ax2)
-    ab_methods = [m for m in METHOD_LABELS if m in eu_h and m not in ("fixed_topk_cosine", "iterative_bm25_naive")]
+    ab_methods = [
+        m
+        for m in (
+            "fisher_rao_retrieval_rag",
+            "entropy_only_rag",
+            "logtoku_dirichlet_rag",
+            "committee_plus_sheaf",
+            "c_q_hybrid_curiosity",
+        )
+        if m in eu_h
+    ]
     y = np.arange(len(ab_methods))
-    h_vals = [100.0 * float(eu_h[m]["heldout_acc_h"]) for m in ab_methods]
-    eu_vals = [100.0 * float(eu_h[m]["heldout_acc_eu"]) for m in ab_methods]
+    h_aurc = [float(eu_h[m]["within_aurc_h"]) for m in ab_methods]
+    eu_aurc = [float(eu_h[m]["within_aurc_eu"]) for m in ab_methods]
     bar_h = 0.36
-    ax2.barh(y - bar_h / 2, h_vals, height=bar_h, color=VIOLET, alpha=0.85, label="Dev-Tuned Total Entropy (H) Gate")
-    ax2.barh(y + bar_h / 2, eu_vals, height=bar_h, color=CYAN, label="Dev-Tuned Dirichlet Epistemic (EU) Gate")
+    ax2.barh(y - bar_h / 2, h_aurc, height=bar_h, color=VIOLET, alpha=0.85, label="Total Entropy (H) Ranking AURC ↓")
+    ax2.barh(y + bar_h / 2, eu_aurc, height=bar_h, color=CYAN, label="Dirichlet Epistemic (EU) Ranking AURC ↓")
+    for idx, (hv, ev) in enumerate(zip(h_aurc, eu_aurc, strict=True)):
+        delta = hv - ev
+        ax2.text(
+            max(hv, ev) + 0.008,
+            idx,
+            f"Δ={delta:+.3f}",
+            va="center",
+            color=EMERALD if delta > 0 else ROSE,
+            fontsize=8.0,
+            fontweight="bold",
+        )
     ax2.set_yticks(y)
     ax2.set_yticklabels([METHOD_LABELS[m] for m in ab_methods], fontsize=8.3)
     ax2.invert_yaxis()
-    ax2.set_xlim(0, 108)
-    ax2.set_xlabel("Held-Out Macro Calibrated Accuracy (%)")
-    ax2.set_title("Trajectory-Matched EU vs. Total Entropy Gate Ablation", fontweight="bold")
+    ax2.set_xlim(0, max(h_aurc + eu_aurc) * 1.28)
+    ax2.set_xlabel("Within-Policy Selective-Prediction AURC (Lower is Better ↓)")
+    ax2.set_title("Within-Policy AURC: Dirichlet EU vs. Total Entropy (Identical Trajectories)", fontweight="bold")
     ax2.grid(axis="x", color=GRID_COL, linestyle="--", alpha=0.6)
     ax2.legend(
         loc="upper center",

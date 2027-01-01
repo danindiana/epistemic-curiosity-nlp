@@ -22,10 +22,10 @@ from epistemic_curiosity_nlp.uncertainty import (
     diagonal_gaussian_fisher_rao_sq,
 )
 
-# Explicit document-level erratum headers only (Round-6 Z1: never treat 'retracted' or
-# 'No erratum has been issued' as authoritative!).
+# Explicit document-level erratum / corrigendum / correction headers only (Round-6 Z1 / Round-10 D5:
+# never treat 'retracted' or 'No erratum/correction has been issued' as authoritative!).
 _AUTHORITATIVE_RE = re.compile(
-    r"^\s*(?:official\s+)?erratum(?:\s+notice)?\b",
+    r"^\s*(?:(?:official\s+)?(?:erratum|corrigendum)(?:\s+notice)?\b|correction\s*:)",
     re.IGNORECASE,
 )
 # Round-3 S2: Strictly DEV-derived sentence-level "copied without new test" echo detector.
@@ -65,10 +65,11 @@ _DEPRECATION_OBJECT_NOUNS = (
     r"estimates?|entries|entry|records?|reports?|sheets?|pages?|tables?|data)"
 )
 _SELF_DEPRECATED_DEMO_RE = re.compile(
-    rf"^\s*(?:(?:this|that|these|those)\s+(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}|this|that|it)\s+"
-    r"(?:(?:has|have|had)\s+)?(?:(?:later|since|now|subsequently|formally|previously)\s+){0,2}"
-    r"(?:is|was|are|were|been|being|got)\s+(?:[a-z]+\s+){0,2}"
-    r"(?:superseded|retracted|withdrawn|invalidated)\b(?!\s+by\s+this\b)",
+    rf"^\s*(?:(?:this|that|these|those)\s+(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}|"
+    rf"the\s+(?:above|present|current)\s+(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}|"
+    rf"the\s+(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}\s+(?:above|here)|this|that|it)\s+"
+    r"(?:(?:has|have|had)\s+(?:[a-z]+\s+){0,2}?been|(?:is|was|are|were|being|got))\s+(?:[a-z]+\s+){0,2}"
+    r"(?:superseded|retracted|withdrawn|invalidated|revoked)\b(?!\s+by\s+this\b)",
     re.IGNORECASE,
 )
 _SELF_RETRACT_ACTIVE_RE = re.compile(
@@ -496,6 +497,14 @@ def _clean_value_surface(raw: str) -> str:
 
 def _clean_subject_surface(raw: str) -> str:
     subj = re.sub(r"^(?:the|an?)\s+", "", raw.strip(), flags=re.IGNORECASE)
+    # Round-10 D10 (K9): Strip leading version/lot/batch/revision qualifiers ("Version V2 of X", "Lot L77 of X")
+    subj = re.sub(
+        r"^(?:version|ver\.?|rev(?:ision)?|release|lot|batch|unit|sample|build|copy|instance|node|rack)\s+"
+        r"[A-Za-z0-9._-]+\s+of\s+(?:the\s+)?",
+        "",
+        subj,
+        flags=re.IGNORECASE,
+    )
     return re.sub(r"\s+", " ", subj).strip(" .,:;\"'()[]{}")
 
 
@@ -750,7 +759,7 @@ _TRAILING_PREP_RE = re.compile(
 _NON_DEP_PREP_END_RE = re.compile(
     r"(?:\b(?:with|from|as|than|against|without|near|between|among|and|or|nor|vs\.?|versus|"
     r"next\s+to|instead\s+of|in\s+favor\s+of|in\s+the\s+same\b[^.;]{0,24}\bas|"
-    r"[a-z]+side)\s*)$",
+    r"(?:be|along|out)side)\s*)$",
     re.IGNORECASE,
 )
 _NON_DEP_MODAL_OR_PAST_RE = re.compile(
@@ -764,6 +773,7 @@ _NON_DEP_VERB_RE = re.compile(
     r"outperform(?:ed|s|ing)?|compet(?:ed|es|ing)|rival(?:ed|s|ing)?|"
     r"benchmark(?:ed|s|ing)|avoid(?:ed|s|ing)?|forbid(?:s|den)?|exclud(?:ed|es|ing)|"
     r"certifi(?:ed|es)|compliant\s+with|shar(?:ed|es|ing)\s+(?:a|an|the)\b|"
+    r"inspir(?:ed|es|ing)|influenc(?:ed|es|ing)|model(?:ed|led|s|ing)|pattern(?:ed|s|ing)|"
     r"arriv(?:ed|es|ing))\b",
     re.IGNORECASE,
 )
@@ -956,51 +966,96 @@ _AUDITOR_QUALIFIER_CANON: dict[str, str] = {
     "mean": "average",
     "max": "maximum",
     "min": "minimum",
+    "asleep": "sleep",
+    "sleeping": "sleep",
 }
 _AUDITOR_PRE_QUAL_WORDS = (
     "idle|standby|sleep|peak|burst|tail|median|p50|p90|p95|p99|"
     "maximum|max|minimum|min|average|avg|mean|typical|nominal|sustained|"
     "read|write|sequential|random|cold|warm|hot|active|passive|dynamic|static"
 )
-_AUDITOR_POST_QUAL_RE = re.compile(
-    r"\b(?:when|while|at|in|under|during|for)\s+(?:the\s+)?"
-    r"(idle|standby|sleep|peak|burst|tail|cold|warm|hot|active|passive|sustained|read|write|sequential|random)"
-    r"(?:\s+(?:mode|state|load|operation|traffic|workloads?))?\b",
+_READ_WRITE_AGENT_RE = re.compile(
+    r"\b(?:team|staff|crew|engineer|engineers|operator|operators|script|tool|user|users|"
+    r"auditor|reviewer|analyst|bench|lab|we|they|i|he|she)\s+$",
+    re.IGNORECASE,
+)
+_AUDITOR_POST_STATE_QUAL_RE = re.compile(
+    r"\b(?:when|while)\s+(idle|standby|asleep|sleeping|loaded|unloaded)\b|"
+    r"\b(?:at|in|under|during)\s+(idle|standby|sleep|peak|burst|sustained)"
+    r"(?:\s+(?:mode|state|load))?(?=\s*(?:[.,;!?)]|$))|"
+    r"\bunder\s+(heavy|light|full|partial|half|zero|stress)\s+load(?=\s*(?:[.,;!?)]|$))",
     re.IGNORECASE,
 )
 
 
 def _qualify_metric_predicate(clause: str, pred: str) -> str:
-    """Attach any physical or statistical sub-mode qualifier in any position to ``pred`` (C10/J9)."""
+    """Attach a qualifier to ``pred`` ONLY when it grammatically modifies the metric or measurement
+    (Round-10 D4/K4: never steals words from unrelated location/context phrases like 'hot aisle',
+    'cold room', 'Random Access Lab', 'active service', 'write-ahead logging', or verb 'team read').
+    """
     if pred not in _DEV_METRIC_UNIT_MAP or pred == "year":
         return pred
-    pre_m = re.search(
-        rf"\b({_AUDITOR_PRE_QUAL_WORDS})\s+{re.escape(pred)}\b",
-        clause,
-        re.IGNORECASE,
-    )
-    if pre_m is not None:
-        q_w = pre_m.group(1).lower()
-        return f"{_AUDITOR_QUALIFIER_CANON.get(q_w, q_w)}_{pred}"
-    post_m = _AUDITOR_POST_QUAL_RE.search(clause)
+    pred_m = re.search(rf"\b{re.escape(pred)}\b", clause, re.IGNORECASE)
+    if pred_m is None:
+        return pred
+    before_pred = clause[: pred_m.start()]
+    after_pred = clause[pred_m.end() :]
+
+    # 1. Pre-nominal qualifier directly preceding the metric (no intervening punctuation)
+    before_strip = before_pred.rstrip()
+    if before_strip and not before_strip.endswith((",", ":", ";", ".", "!", "?")):
+        pct_m = re.search(r"\b(\d+(?:st|nd|rd|th))\s+percentile$", before_strip, re.IGNORECASE)
+        if pct_m is not None:
+            return f"{pct_m.group(1).lower()}_percentile_{pred}"
+        pre_m = re.search(
+            rf"\b({_AUDITOR_PRE_QUAL_WORDS}|p\d{{2,4}}|worst-case|best-case|steady-state)$",
+            before_strip,
+            re.IGNORECASE,
+        )
+        if pre_m is not None:
+            q_w = pre_m.group(1).lower()
+            # Guard active verb 'The team read latency of 12 ms' (not a noun modifier 'read latency')
+            if q_w in {"read", "write"} and _READ_WRITE_AGENT_RE.search(before_strip[: pre_m.start()]):
+                pass
+            else:
+                q_norm = re.sub(r"-+", "_", _AUDITOR_QUALIFIER_CANON.get(q_w, q_w))
+                return f"{q_norm}_{pred}"
+
+    # 2. Post-measurement bare state qualifier strictly AFTER the metric
+    #    ("drew 5 W of power when idle", "reported power of 5 W in sleep mode", "under heavy load")
+    post_m = _AUDITOR_POST_STATE_QUAL_RE.search(after_pred)
     if post_m is not None:
-        q_w = post_m.group(1).lower()
-        return f"{_AUDITOR_QUALIFIER_CANON.get(q_w, q_w)}_{pred}"
+        if post_m.group(3):
+            return f"{post_m.group(3).lower()}_load_{pred}"
+        q_w = (post_m.group(1) or post_m.group(2) or "").lower()
+        if q_w:
+            return f"{_AUDITOR_QUALIFIER_CANON.get(q_w, q_w)}_{pred}"
     return pred
 
 
 def _extract_entities_clean(text: str) -> list[str]:
-    """Extract system entities while filtering code/standard/quarter/percentile/ticket tokens (A3/A10/C7)."""
+    """Extract system entities while filtering code/standard/quarter/percentile/reference tokens (A3/A10/C7/D6)."""
+    # Strip parenthetical metadata references like "(see INC4021)", "(change CHG4021)", "(ticket INC4021)"
+    scan_text = (
+        re.sub(
+            r"\(\s*(?:see|ref\.?|reference|ticket|change|chg|issue|bug|pr|order|jira|case|id|#)\b[^()]{0,60}\)",
+            " ",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if ("(" in text and ")" in text)
+        else text
+    )
     entities = [
         e
-        for e in dict.fromkeys(_CAMEL_OR_NUM_ENT_RE.findall(text))
+        for e in dict.fromkeys(_CAMEL_OR_NUM_ENT_RE.findall(scan_text))
         if not _is_code_or_non_entity(e)
         and not re.fullmatch(r"FY\d{2,4}", e)
         and not (
             re.fullmatch(r"[A-Z]{1,5}\d{1,6}", e)
             and re.search(
-                rf"\b(?:ticket|order|case|issue|invoice|request|pr|bug|ref|reference|rack|room|hall|bay|bench|bed|building|firmware|version|revision|lot|batch|serial)\s+#?{re.escape(e)}\b",
-                text,
+                rf"\b(?:see|per|via|ref\.?|reference|jira|change|chg|ticket|order|case|issue|invoice|request|pr|bug|rack|room|hall|bay|bench|bed|building|firmware|version|ver\.?|revision|rev\.?|lot|batch|serial)\s+(?:[A-Z]{{2,6}}\s+)?#?{re.escape(e)}\b",
+                scan_text,
                 re.IGNORECASE,
             )
         )
@@ -1143,6 +1198,12 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
                     stripped,
                     flags=re.IGNORECASE,
                 )
+                cleaned_meas_clause = re.sub(
+                    r"(?:,?\s+and\s+|,\s+)not\s+[+-]?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:" + _UNIT_PAT + r")\b.*$",
+                    "",
+                    cleaned_meas_clause,
+                    flags=re.IGNORECASE,
+                )
                 unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(cleaned_meas_clause))
                 chosen = _select_best_measure_match(
                     cleaned_meas_clause, unit_matches, entities[0], pred, allowed_units
@@ -1194,9 +1255,8 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
             return None
         if _NON_DEP_VERB_RE.search(between_no_aside):
             return None
-        # Round-9 C7 (P4): Reject copular/comparative 'to'/'of' regardless of intervening adjectives
-        # ("is a cheaper alternative to", "is the direct successor to", "is very similar to",
-        #  "came second to", "is superior in most respects to") unless a coupling verb or component noun is present.
+        # Round-9 C7 / Round-10 D6: Reject copular/comparative 'to'/'of' unless an architectural
+        # coupling/placement participle OR architectural role noun (front end, client, wrapper, etc.) is present.
         _cop_m = re.search(
             r"\b(?:is|was|are|were|came|comes|ranks?|ranked|seems|looks)\b(.*)\b(?:to|of)\s*$",
             between_no_aside,
@@ -1205,38 +1265,70 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
         if (
             _cop_m is not None
             and not re.search(
-                r"\b(?:connected|linked|attached|mounted|bound|tied|wired|coupled|moved|migrated|ported|assigned|routed|mapped|delegated|allocated|dedicated|hosted|integrated)\b",
+                r"\b(?:connected|linked|attached|mounted|bound|tied|wired|coupled|moved|migrated|ported|"
+                r"assigned|routed|mapped|delegated|allocated|dedicated|hosted|integrated|built|deployed|"
+                r"layered|stacked|placed|seated)\b",
                 _cop_m.group(1),
                 re.IGNORECASE,
             )
             and not re.search(
-                r"\b(?:component|module|part|unit|board|chip|engine|core|backend|backbone|substrate|subsystem|heart|centre|center|basis)\s+(?:to|of)\s*$",
+                r"\b(?:component|module|part|unit|board|chip|engine|core|backend|backbone|substrate|"
+                r"subsystem|heart|centre|center|basis|front\s+end|frontend|client|consumer|caller|"
+                r"wrapper|layer|tier|adapter|interface|gateway|proxy|downstream|upstream|dependent)\s+(?:to|of)\s*$",
                 between_no_aside,
                 re.IGNORECASE,
             )
         ):
             return None
-        # Round-9 C7 (P4): Passive 'in'/'inside'/'within' only creates a link for physical/architectural containment
-        # (so "X is mentioned in R training slides" is NEVER treated as a dependency link!).
+        # Round-10 D6 (K6): Reject passive 'in'/'inside'/'within' by discourse/reporting mechanism
+        # (NOT a brittle 12-word allowlist that drops 'contained/included/bundled/packaged/placed in'!):
+        # reject epistemic/reporting participles ('mentioned/discussed/listed/cited/described/...')
+        # OR when e2 is merely a document/slide/manual/benchmark noun modifier.
         _pin_m = re.search(
             r"\b(?:is|was|are|were|been)\s+(?:[a-z]+\s+)?([a-z]+(?:ed|en|t))\s+(?:in|inside|within)\s*$",
             between_no_aside,
             re.IGNORECASE,
         )
-        if _pin_m is not None and _pin_m.group(1).lower() not in {
-            "mounted",
-            "installed",
-            "embedded",
-            "fitted",
-            "housed",
-            "built",
-            "deployed",
-            "used",
-            "integrated",
-            "seated",
-            "slotted",
-            "located",
-        }:
+        _after_e2 = stripped[i2 + len(e2) :].lstrip()
+        if _pin_m is not None and (
+            _pin_m.group(1).lower()
+            in {
+                "mentioned",
+                "discussed",
+                "listed",
+                "referenced",
+                "cited",
+                "described",
+                "noted",
+                "shown",
+                "covered",
+                "documented",
+                "reported",
+                "recorded",
+                "logged",
+                "printed",
+                "published",
+                "quoted",
+                "named",
+                "reviewed",
+                "evaluated",
+                "tested",
+                "benchmarked",
+                "compared",
+                "summarized",
+                "featured",
+                "seen",
+                "found",
+            }
+            or bool(
+                re.match(
+                    r"^(?:training\s+)?(?:slides|docs|documentation|manual|report|notes|paper|memo|email|"
+                    r"review|meeting|guide|handbook|log|catalog|brochure|benchmarks?|tests?|trials?)\b",
+                    _after_e2,
+                    re.IGNORECASE,
+                )
+            )
+        ):
             return None
         if re.search(r"\b(?:lost|compares?)\s+(?:to|of)\s*$", between_no_aside, re.IGNORECASE):
             return None
@@ -1270,6 +1362,14 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
             return None
 
         subj_ent, obj_ent, is_directed = _classify_link_direction(prefix, between_no_aside, e1, e2)
+        # Round-10 D6 (K6): "User is built/deployed on top of Comp" & "User is a client/downstream of Comp"
+        # have User = e1, Comp = e2 even though the trailing preposition is "of"!
+        if re.search(
+            r"\b(?:on\s+top\s+of|client\s+of|consumer\s+of|caller\s+of|downstream\s+of|dependent\s+of|wrapper\s+(?:of|around))\s*$",
+            between_no_aside,
+            re.IGNORECASE,
+        ):
+            subj_ent, obj_ent, is_directed = e1, e2, True
         return (subj_ent, "linked_to", obj_ent, is_directed)
 
     return None
@@ -1295,18 +1395,42 @@ def _preprocess_document_segments(text: str) -> list[str]:
             prose_buf.clear()
         in_list_item = False
 
-    in_fence = False
-    for raw_line in lines:
+    # Round-10 D10 (K9): Only skip fenced code blocks that actually have a closing fence!
+    # An unclosed ``` fence never swallows the rest of the document.
+    fence_line_idxs: list[int] = [
+        idx for idx, ln in enumerate(lines) if ln.strip().startswith(("```", "~~~"))
+    ]
+    closed_fence_ranges: list[tuple[int, int]] = [
+        (fence_line_idxs[k], fence_line_idxs[k + 1])
+        for k in range(0, len(fence_line_idxs) - 1, 2)
+    ]
+
+    def _in_closed_fence(line_i: int) -> bool:
+        return any(a <= line_i <= b for a, b in closed_fence_ranges)
+
+    idx_l = 0
+    while idx_l < len(lines):
+        if _in_closed_fence(idx_l):
+            _flush_prose()
+            idx_l += 1
+            continue
+        raw_line = lines[idx_l]
         s = raw_line.strip()
-        # Round-9 C9/J8: Skip Markdown fenced code blocks so '# comment' inside code never becomes a heading!
-        if s.startswith(("```", "~~~")):
+        if not s or s.startswith(("```", "~~~")):
             _flush_prose()
-            in_fence = not in_fence
+            idx_l += 1
             continue
-        if in_fence:
-            continue
-        if not s:
+        # Round-10 D10 (K9): Convert setext headings ("VexaCore34\n=========") into ATX headings!
+        if (
+            idx_l + 1 < len(lines)
+            and not _in_closed_fence(idx_l + 1)
+            and not s.startswith(("#", "|", "-", "*"))
+            and re.fullmatch(r"={3,}|-{3,}", lines[idx_l + 1].strip())
+        ):
             _flush_prose()
+            prefix_h = "#" if lines[idx_l + 1].strip().startswith("=") else "##"
+            blocks.append(f"{prefix_h} {s}")
+            idx_l += 2
             continue
         if _MD_HEADING_RE.match(s) or (s.startswith("|") and "|" in s[1:]):
             _flush_prose()
@@ -1322,6 +1446,7 @@ def _preprocess_document_segments(text: str) -> list[str]:
             if in_list_item:
                 _flush_prose()
             prose_buf.append(s)
+        idx_l += 1
     _flush_prose()
 
     segments: list[str] = []
@@ -1358,30 +1483,70 @@ def _link_clause_polarity(clause: str, entity2: str) -> tuple[float, bool]:
 
 
 def _value_clause_is_negated(clause: str) -> bool:
-    """Scope value negation strictly to the sub-clause containing the measurement (Round-8 B7).
+    """Structural clause splitter for value negation (Round-8 B7 / Round-9 C7 / Round-10 D6).
 
-    Ignores unrelated negation in semicolon-separated prior clauses or subordinate
-    'while/whereas/although/though/when/because/even if' clauses before or after the reading.
+    1. Catches explicit truth-falsifying matrix clauses ("It is false/untrue/incorrect that ...").
+    2. Strips parenthetical asides and non-restrictive relative clauses (", which was not ...,")
+       that do not contain the measurement.
+    3. Splits on semicolons, spaced dashes, leading/trailing subordinate conjunctions
+       (although/though/while/whereas/because/when/even if/with ...), and coordinators
+       (and/but/yet/so, excluding trailing contrast "and not 15 ms") to isolate ONLY the
+       main clause carrying the measurement!
     """
-    # Isolate semicolon-separated sub-clause containing the reading (handles "X could not be stopped; it reported ...")
+    # 1. Outer truth-falsifying matrix clause ("It is false that X reported latency of 12 ms.")
+    if re.match(
+        r"^\s*(?:it\s+is\s+(?:false|untrue|incorrect|wrong)\s+that|"
+        r"there\s+is\s+no\s+evidence\s+that|contrary\s+to\s+reports?,?\s+)",
+        clause,
+        re.IGNORECASE,
+    ):
+        return True
+
     sub = clause
-    if ";" in clause:
-        parts = [p.strip() for p in clause.split(";") if p.strip()]
-        meas_parts = [p for p in parts if _MEASURE_WITH_UNIT_RE.search(p) or _KNOWN_ATTR_RE.search(p)]
+
+    # 2. Strip parenthetical asides that do NOT contain a measurement
+    if "(" in sub and ")" in sub:
+        def _strip_non_meas_paren(m: re.Match[str]) -> str:
+            return m.group(0) if _MEASURE_WITH_UNIT_RE.search(m.group(0)) else " "
+
+        sub = re.sub(r"\([^()]{0,160}\)", _strip_non_meas_paren, sub)
+
+    # 3. Strip non-restrictive relative clauses (", which was not tuned,") that do NOT contain a measurement
+    if "," in sub:
+        def _strip_non_meas_rel(m: re.Match[str]) -> str:
+            return m.group(0) if _MEASURE_WITH_UNIT_RE.search(m.group(0)) else ","
+
+        sub = re.sub(r",\s*(?:which|who|where)\s+[^,;.]{1,80},", _strip_non_meas_rel, sub, flags=re.IGNORECASE)
+
+    # 4. Split on semicolons and spaced dashes (hyphen, en-dash, em-dash) and pick the measurement clause
+    major_parts = [p.strip() for p in re.split(r";|\s+[-\u2013\u2014]\s+", sub) if p.strip()]
+    if len(major_parts) > 1:
+        meas_parts = [p for p in major_parts if _MEASURE_WITH_UNIT_RE.search(p) or _KNOWN_ATTR_RE.search(p)]
         if meas_parts:
             sub = meas_parts[-1]
 
-    # Strip trailing subordinate clause after the measurement
+    # 5. Strip leading subordinate clause ending at comma ("Though the fan was not running, X reported 12 ms")
+    lead_sub_m = re.match(
+        r"^\s*(?:although|though|even\s+though|while|whereas|because|since|when|whenever|even\s+if|with\s+[^,]{1,80})\b[^,]{0,100},\s*(.+)$",
+        sub,
+        re.IGNORECASE,
+    )
+    if lead_sub_m is not None:
+        tail_main = lead_sub_m.group(1).strip()
+        if _MEASURE_WITH_UNIT_RE.search(tail_main) or _KNOWN_ATTR_RE.search(tail_main):
+            sub = tail_main
+
+    # 6. Strip trailing subordinate clause after the measurement
     digits = [m.end() for m in re.finditer(r"\d", sub)]
     if digits:
         sub_after = re.search(
-            r"\b(?:while|whereas|although|though|because|when|even\s+if)\b",
+            r"\b(?:while|whereas|although|though|even\s+though|because|when|even\s+if)\b",
             sub[digits[-1] :],
             re.IGNORECASE,
         )
         if sub_after is not None:
             sub = sub[: digits[-1] + sub_after.start()]
-        # Strip leading subordinate clause BEFORE the measurement ("The fan was not running when X reported 12 ms")
+        # Strip mid-sentence subordinate before the measurement ("The fan was not running when X reported 12 ms")
         first_d = next(re.finditer(r"\d", sub)).start()
         sub_before = re.search(
             r"\b(?:while|whereas|although|though|when)\b",
@@ -1389,13 +1554,19 @@ def _value_clause_is_negated(clause: str) -> bool:
             re.IGNORECASE,
         )
         if sub_before is not None and sub_before.start() > 0:
-            # Keep only the main clause AFTER "when/while/although" if it contains the reading
             cand_tail = sub[sub_before.end() :].strip()
             if _MEASURE_WITH_UNIT_RE.search(cand_tail) or _KNOWN_ATTR_RE.search(cand_tail):
                 sub = cand_tail
 
-    # Round-9 C7/J4 (P3): Also split coordinated clauses joined by 'and', 'but', 'yet', 'so',
-    # or non-restrictive ', which' / ', who' so unrelated negation never cancels the measurement!
+    # 7. Strip trailing contrastive value negation ("12 ms and not 15 ms", "12 ms, not 15 ms")
+    sub = re.sub(
+        r"(?:,?\s+and\s+|,\s+)not\s+[+-]?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:" + _UNIT_PAT + r")\b.*$",
+        "",
+        sub,
+        flags=re.IGNORECASE,
+    )
+
+    # 8. Split coordinated clauses ("and", "but", "yet", "so", ", which", ", who")
     for part in re.split(r",?\s+\b(?:and|but|yet|so)\b\s+|,\s*(?:which|who)\b", sub, flags=re.IGNORECASE):
         if _MEASURE_WITH_UNIT_RE.search(part):
             sub = part
@@ -1521,10 +1692,26 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 del named_heading_stack[lvl]
             parent_ent = named_heading_stack[max(named_heading_stack)] if named_heading_stack else None
             if h_ents:
-                named_heading_stack[level] = h_ents[0]
-                current_subject = h_ents[0]
-                if level == 1:
-                    root_subject = h_ents[0]
+                # Round-10 D10 (K9): An H2+ prose note heading like "## Notes from the OrionLab visit"
+                # must NOT hijack the active H1 system heading!
+                is_prose_note_h2 = (
+                    level >= 2
+                    and parent_ent is not None
+                    and bool(
+                        re.search(
+                            r"\b(?:notes?|summary|visit|meeting|agenda|appendix|references?|background|commentary|discussion|from\s+the)\b",
+                            h_text,
+                            re.IGNORECASE,
+                        )
+                    )
+                )
+                if is_prose_note_h2:
+                    current_subject = parent_ent
+                else:
+                    named_heading_stack[level] = h_ents[0]
+                    current_subject = h_ents[0]
+                    if level == 1:
+                        root_subject = h_ents[0]
             elif parent_ent is not None:
                 current_subject = parent_ent
             elif level == 1:
@@ -1853,6 +2040,12 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                         val_surface,
                         flags=re.IGNORECASE,
                     )
+                    cleaned_vs = re.sub(
+                        r"(?:,?\s+and\s+|,\s+)not\s+[+-]?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:" + _UNIT_PAT + r")\b.*$",
+                        "",
+                        cleaned_vs,
+                        flags=re.IGNORECASE,
+                    )
                     lead_sub = cleaned_vs.split(",", 1)[0]
                     all_ms = list(_MEASURE_WITH_UNIT_RE.finditer(lead_sub))
                     if len(all_ms) > 1:
@@ -2020,22 +2213,81 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         if not seg:
             continue
 
-        # 1. Segment-level Erratum header -> attaches ONLY to claims inside THIS segment
+        # 1. Segment-level Erratum/Correction header -> attaches ONLY to claims inside THIS segment
+        #    Round-10 D5 (K5): Also handles "Correction: the latency is actually 15 ms." (subjectless
+        #    correction inheriting the preceding claim's subject & deprecating the old value!).
         if _AUTHORITATIVE_RE.match(seg):
-            for ci in _claims_in_seg(seg_idx):
-                if extracted[ci][1].polarity > 0.0:
-                    auth_idxs.add(ci)
+            in_auth = _claims_in_seg(seg_idx)
+            if in_auth:
+                for ci in in_auth:
+                    if extracted[ci][1].polarity > 0.0:
+                        auth_idxs.add(ci)
+            else:
+                corr_attrs = list(dict.fromkeys(m.group(1).lower() for m in _KNOWN_ATTR_RE.finditer(seg)))
+                corr_ms_auth = list(_MEASURE_WITH_UNIT_RE.finditer(seg))
+                prior_c = _preceding_claim_idxs(seg_idx)
+                if len(corr_attrs) == 1 and len(corr_ms_auth) == 1 and prior_c:
+                    ref_c = extracted[prior_c[-1]][1]
+                    new_val_a = _format_measure_match(corr_ms_auth[0])
+                    eff_p = _qualify_metric_predicate(seg, corr_attrs[0])
+                    for ci_p in prior_c:
+                        if extracted[ci_p][1].predicate == eff_p:
+                            dep_idxs.add(ci_p)
+                    new_idx = len(extracted)
+                    _add_claim(seg_idx, seg, ref_c.subject, eff_p, new_val_a, 1.0)
+                    if len(extracted) > new_idx:
+                        auth_idxs.add(new_idx)
+                        sup_idxs.add(new_idx)
+                    continue
 
-        status_neg_or_cond = bool(_STATUS_NEG_OR_COND_RE.search(_MONTH_MAY_RE.sub("", seg)))
+        seg_low = seg.lower()
+        status_neg_or_cond = bool(_STATUS_NEG_OR_COND_RE.search(_MONTH_MAY_RE.sub("", seg))) if len(seg) < 4000 else False
+        is_cond_only = (
+            bool(re.search(r"\b(?:if|unless|should|would|whether|hypothetical)\b", seg_low))
+            if len(seg) < 4000
+            else False
+        )
 
-        # 2. Self-deprecation / retraction / correction / external supersession of THIS page/reading (B1 / C6)
+        # Round-10 D5 (K5): Positive invalidation ("no longer valid/accurate/current") contains "no"
+        # as part of the invalidation phrase itself, so evaluate it guarded only by conditionals!
+        if (
+            not is_cond_only
+            and "no longer" in seg_low
+            and re.search(
+                rf"\b(?:this|that|the\s+(?:above|present|current))\s+(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}\s+"
+                r"(?:is|are|was|were)\s+no\s+longer\s+(?:valid|accurate|current|correct|active)\b",
+                seg_low,
+            )
+        ):
+            targets = _matching_claim_idxs(
+                seg, seg_idx, allow_preceding_demo=True, only_prior_or_same=True
+            )
+            dep_idxs.update(targets)
+            continue
+
+        # 2. Self-deprecation / retraction / correction / external supersession of THIS page/reading (B1 / C6 / D5)
         if not status_neg_or_cond:
-            # Round-9 C6/J3: Handle standalone "RETRACTED." / "WITHDRAWN." and "This reading was wrong/invalid."
-            if re.fullmatch(r"(?:retracted|withdrawn|revoked|invalidated)\.?!?", seg, re.IGNORECASE) or re.search(
-                rf"\b(?:this|that|the\s+(?:above|present|current))\s+{_DEPRECATION_OBJECT_NOUNS}\s+"
-                r"(?:was|is|were|has\s+been)\s+(?:later\s+)?(?:found\s+to\s+be\s+)?(?:wrong|incorrect|invalid|erroneous|inaccurate)\b",
-                seg,
-                re.IGNORECASE,
+            # Round-9 C6 / Round-10 D5: Standalone "RETRACTED.", "This reading was wrong/no longer valid",
+            # "Please disregard this reading." / "Ignore this figure."
+            if (
+                (len(seg) <= 32 and re.fullmatch(r"(?:retracted|withdrawn|revoked|invalidated)\.?!?", seg_low))
+                or (
+                    any(k in seg_low for k in ("wrong", "incorrect", "invalid", "erroneous", "inaccurate", "no longer"))
+                    and re.search(
+                        rf"\b(?:this|that|the\s+(?:above|present|current))\s+(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}\s+"
+                        r"(?:(?:was|is|were|has\s+been)\s+(?:[a-z]+\s+){0,2}?(?:found\s+to\s+be\s+)?(?:wrong|incorrect|invalid|erroneous|inaccurate)|"
+                        r"(?:is|are)\s+no\s+longer\s+(?:valid|accurate|current|correct|active))\b",
+                        seg_low,
+                    )
+                )
+                or (
+                    any(k in seg_low for k in ("disregard", "ignore", "discard"))
+                    and re.search(
+                        rf"\b(?:disregard|ignore|discard)\s+(?:this|that|the\s+(?:above|present|current))\s+"
+                        rf"(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}\b",
+                        seg_low,
+                    )
+                )
             ):
                 targets = _matching_claim_idxs(
                     seg, seg_idx, allow_preceding_demo=True, only_prior_or_same=True
@@ -2046,7 +2298,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             # Round-9 C6/J3: Handle "This reading was later corrected to 15 ms." -> deprecate old & add corrected claim!
             corr_m = re.search(
                 rf"\b(?:this|that|the)\s+(?:(?:above|present|current)\s+)?{_DEPRECATION_OBJECT_NOUNS}\s+"
-                r"(?:was|is|has\s+been)\s+(?:later\s+|subsequently\s+)?(?:corrected|revised|amended|updated)\s+to\s+(.+)",
+                r"(?:was|is|has\s+(?:[a-z]+\s+)?been)\s+(?:later\s+|subsequently\s+)?(?:corrected|revised|amended|updated)\s+to\s+(.+)",
                 seg,
                 re.IGNORECASE,
             )
@@ -2081,40 +2333,45 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             dep_m = _PASSIVE_SUPERSEDED_ANY_RE.search(seg)
             dep_subj = seg[: dep_m.start()].strip() if dep_m is not None else ""
             dep_tail = seg[dep_m.end() :].strip() if dep_m is not None else ""
-            # Round-9 C6/J3 (P2): Strip trailing auxiliary ('has'/'have'/'had') and verify that dep_subj
-            # contains NO extra distinguishing adjectives or unrelated metric words (e.g. 'original',
-            # '2023', 'temperature') unless it explicitly cites a numeric measurement!
-            dep_subj_clean = re.sub(r"\s+(?:has|have|had)$", "", dep_subj, flags=re.IGNORECASE).strip()
-            _rest = re.sub(
-                r"\b(?:the|this|that|our|for|of|on|from)\b|'s\b",
-                " ",
-                dep_subj_clean,
-                flags=re.IGNORECASE,
-            )
-            for _e in _extract_entities_clean(dep_subj_clean):
-                _rest = _rest.replace(_e, " ")
-            _mets = {m.lower() for m in _KNOWN_ATTR_RE.findall(dep_subj_clean)}
-            _rest = re.sub(
-                rf"{_KNOWN_ATTR_RE.pattern}|\b{_DEPRECATION_OBJECT_NOUNS}\b",
-                " ",
-                _rest,
-                flags=re.IGNORECASE,
-            )
+            # Round-10 D5 (K5): Decide status scope by HEAD NOUN + NAMED THINGS (entity, metric, year/date,
+            # prior-series distinguisher, or unrelated hardware/physical noun) — allowing harmless descriptive
+            # adjectives like "bench reading", "first reading", and adverbs like "has now been retracted"!
+            dep_subj_clean = re.sub(
+                r"\s+(?:has|have|had)(?:\s+[a-z]+){0,2}$", "", dep_subj, flags=re.IGNORECASE
+            ).strip()
             dep_has_meas = bool(_extract_non_date_measurements(dep_subj_clean, allow_bare_years=False))
+            dep_has_prior_series = bool(
+                re.search(
+                    r"\b(?:earlier|previous|prior|older|old|former|original|initial|preliminary|all\s+other)\b",
+                    dep_subj_clean,
+                    re.IGNORECASE,
+                )
+            )
+            dep_years = re.findall(r"\b((?:19|20)\d{2})\b", dep_subj_clean)
+            doc_yr = doc_date_iso[:4] if doc_date_iso else None
+            dep_has_mismatched_year = bool(dep_years and (doc_yr is None or any(y != doc_yr for y in dep_years)))
+            dep_has_unrelated_obj = bool(
+                re.search(
+                    r"\b(?:temperature|voltage|current|frequency|clock|thermal|noise|humidity|pressure|"
+                    r"weight|cost|price|fan|chassis|enclosure|rack|brochure|travel|cable|cabling|warranty)\b",
+                    dep_subj_clean,
+                    re.IGNORECASE,
+                )
+            )
+            _mets = {m.lower() for m in _KNOWN_ATTR_RE.findall(dep_subj_clean)}
+            dep_has_head = bool(
+                re.search(
+                    rf"\b{_DEPRECATION_OBJECT_NOUNS}(?:\s+(?:above|here))?\s*$",
+                    dep_subj_clean,
+                    re.IGNORECASE,
+                )
+            )
             is_explicit_passive_dep = (
                 dep_m is not None
-                and (dep_has_meas or not re.search(r"\w", _rest))
-                and (
-                    bool(re.search(rf"\b{_DEPRECATION_OBJECT_NOUNS}\s*$", dep_subj_clean, re.IGNORECASE))
-                    or dep_has_meas
-                )
-                and not bool(
-                    re.search(
-                        r"\b(?:earlier|previous|prior|older|old|former|original|all\s+other)\b",
-                        dep_subj_clean,
-                        re.IGNORECASE,
-                    )
-                )
+                and (dep_has_head or dep_has_meas)
+                and not dep_has_prior_series
+                and not dep_has_mismatched_year
+                and not dep_has_unrelated_obj
                 and (bool(_extract_entities_clean(dep_subj_clean)) or dep_has_meas)
             )
 
