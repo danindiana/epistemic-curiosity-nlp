@@ -1,55 +1,45 @@
-# Lessons Learned Across 46,445 Benchmark Trials & 13 Adversarial Audit Rounds
+# Lessons Learned Across 46,445 Benchmark Trials & 14 Adversarial Audit Rounds
 
-This document synthesizes what we empirically learned across **two repositories** and **thirteen adversarial audit rounds** (8 rounds on the RL curiosity lab + 5 rounds on `epistemic-curiosity-nlp` through `v0.5.0`):
+This document synthesizes what we empirically learned across **two repositories** and **fourteen adversarial audit rounds** (8 rounds on the RL curiosity lab + 6 rounds on `epistemic-curiosity-nlp` through `v0.6.0`):
 
 - **RL / Tabular + Neural Testbed (`artificial-curiosity`):** `2,165` trials across Noisy TV, Delayed Reward, Sparse Chain, and Contextual Bandit environments.
-- **Document / Multi-Hop NLP Testbed (`epistemic-curiosity-nlp` `v0.5.0`):** `43,200` RAG episodes (`21,600` primary across Dev / Held-Out / Held-Out 2 + `21,600` matched-budget sweep episodes) and `1,080` Active Corpus Explorer trials, all generated from clean pre-registered commit `e035ba1` (`git_dirty=False`) with `5/5` SymPy proofs and `51/51` PyTest checks.
+- **Document / Multi-Hop NLP Testbed (`epistemic-curiosity-nlp` `v0.6.0`):** `43,200` RAG episodes (`21,600` primary across Dev / Held-Out / Held-Out 2 + `21,600` matched-budget sweep episodes) and `1,080` Active Corpus Explorer trials, all generated from clean pre-registered commit `2e8a6f0` (`git_dirty=False`) with `5/5` SymPy proofs and `62/62` PyTest checks.
 
 ---
 
-## 1. Core Scientific Findings That Held Up After Four External Adversarial Audits
+## 1. Core Scientific Findings That Survived Five External Adversarial Audits
 
-### Finding A: The Noisy-TV Failure Mode Transfers Directly from RL to NLP — and Online Fisher-Rao + $C(q)$ Defeats It
-- **In RL:** Raw prediction-error curiosity (ICM/RND) locks onto stochastic noise ("Noisy TV").
-- **In NLP (`boilerplate_noisy_tv`):** Naive `tfidf_novelty` locks onto high-IDF random hex/ticket IDs in boilerplate chatter, wasting **`43.9%–50.3%`** of its token budget on noise (`10.93–12.13` unique claims).
-- **What works:** Online variance inflation + repulsion from already-read noisy embeddings in **`c_q_active`** cuts boilerplate reads to **`18.4%` (Dev), `18.4%` (Held-Out), and `18.6%` (Held-Out 2)** (`17.50–17.80` unique claims, all $p_{\text{holm}} \le 7.66 \times 10^{-6}$ vs. all 5 baselines) — with neutral shared titles and matched document lengths (`length AUROC 0.45–0.49`).
+### Finding A: The Noisy-TV Failure Mode Transfers from RL to NLP — and Online Fisher-Rao + $C(q)$ Defeats It
+- **In NLP (`boilerplate_noisy_tv`, 45% budget):** Naive `tfidf_novelty` locks onto high-IDF random hex/ticket IDs in boilerplate chatter (`45.6%–50.8%` noise, `10.83–11.93` unique claims).
+- **What works:** Online variance inflation + repulsion from already-read noisy embeddings in **`c_q_active`** cuts boilerplate reads to **`18.6%` (Dev), `18.5%` (Held-Out), and `18.6%` (Held-Out 2)** (`17.47–17.80` unique claims, all $p_{\text{holm}} \le 8.08 \times 10^{-6}$).
+- **Correct-only contradiction resolution (`W5`):** After splitting resolved $H^1$ witnesses into correct vs. wrong post-hoc and preventing premature 2-doc back-reference resolution under partial reads, `c_q_active` cuts wrong resolutions to `0.00 / 0.07 / 0.13` per instance and beats all 5 baselines on Held-Out correct resolutions (`1.10` vs `0.20–0.57`, all $p_{\text{holm}} \le 0.0153$).
 
-### Finding B: Dirichlet Epistemic Uncertainty (EU) Beats Total Entropy ($H$) on Identical Trajectories — via Two Distinct Mechanisms
-Swapping EU for $H$ on the exact same retrieval trajectories with identical DEV tuning (`v0.5.0`, Table 2) exposes **both** real mechanisms clearly:
-1. **Preventing wrong answers on `unanswerable_boundary` (`fisher_rao`, `entropy_only`):** `+7.67 pp` (seed CI `[+6.50, +8.67]`, two-way seed × slot CI `[-1.49, +17.08]`), catching **60** unanswerable questions that $H$ answers wrongly (`H_overabst = 0`), at the cost of 14 EU over-abstentions on `lexical_decoy_trap`.
-2. **Preventing $H$ over-abstention on answerable conflicts (`logtoku`, `committee_plus_sheaf`):** `+11.33 pp` (two-way CI `[+4.50, +19.24]`) and `+10.67 pp` (two-way CI `[+4.42, +18.32]`), recovering **68** answerable questions (`contradiction_audit`, `lexical_decoy_trap`, `boilerplate_noisy_tv`) where total entropy $H$ over-abstained (`H_right = 0–4`).
+### Finding B: The Dev-Tuned Dirichlet Epistemic Uncertainty (EU) Gate — Not Retrieval Alone — Drives Calibrated Accuracy
+- Swapping EU for total entropy $H$ on **identical** trajectories (`v0.6.0`, Table 2) yields statistically real gains on **all four** top 2-doc/step policies — surviving even conservative **two-way (seed × template-slot) bootstrap 95% CIs** on both Held-Out and Held-Out 2:
+  - `fisher_rao_retrieval_rag`: **`+10.00 pp`** (2-way CI `[+2.21, +19.47]`, HO) / **`+9.50 pp`** (`[+1.35, +19.33]`, HO2), catching `60` unanswerable wrong answers.
+  - `committee_plus_sheaf`: **`+10.17 pp`** (`[+2.02, +20.47]`) / **`+10.67 pp`** (`[+1.88, +21.60]`).
+  - `entropy_only_rag`: **`+10.00 pp`** (`[+2.02, +20.63]`) / **`+9.50 pp`** (`[+0.98, +20.17]`).
+  - `logtoku_dirichlet_rag`: **`+9.00 pp`** (`[+3.19, +15.83]`) / **`+4.67 pp`** (`[+1.67, +8.55]`), avoiding `54 / 28` $H$ over-abstentions.
+- **Honest attribution (`X6 / W7`):** Plain cosine `entropy_only_rag` + EU gate reaches `86.3% / 80.7%`, nearly matching `fisher_rao` (`87.2% / 82.0%`). Pre-registered contrasts between `fisher_rao` and `logtoku` (`+0.50 pp` $p_{\text{holm}}=0.467$ HO; `+1.00 pp` $p_{\text{holm}}=0.250$ HO2) are **not statistically significant**, though `fisher_rao` achieves the lowest `AURC` (`0.133 / 0.217`).
 
-### Finding C: Cost-Normalized $C(q)$ Wins Under Tight Budgets; Deeper 2-Doc/Step Policies Win at High Budgets
-- At **$B = 180$ tokens** (Held-Out), 1-doc/step **`c_q_no_cost` (`64.0%` @ `148` tok)** and **`c_q_hybrid_curiosity` (`63.0%` @ `148` tok)** outperform every 2-doc/step method (`57.7%–58.0%`).
-- At **$B \in \{260, 350, 1200\}$**, 2-doc/step **`committee_*`** (`76.0% → 83.7% → 86.0%`) and **`fisher_rao_retrieval_rag`** (`74.7% → 83.2% → 86.7%`, Held-Out 2 **`88.8%`**, `AURC = 0.201 / 0.146`) lead.
-- **Honest nulls:** Adding the cost term to `c_q_no_cost` (`c_q_hybrid_curiosity` vs `c_q_no_cost`: `-0.83 pp` held-out $p_{\text{holm}}=0.67$, `-2.67 pp` held-out 2 $p_{\text{holm}}=0.0035$) and adding explicit sheaf query boosting to committee (`committee_plus_sheaf` vs `committee_disagreement_rag`: `0.00 pp`, $p_{\text{holm}}=1.0$) do **not** improve macro calibrated accuracy at $B = 1200$.
+### Finding C: Cost-Normalized $C(q)$ Wins at Tight Budgets ($B=180$); 2-Doc/Step Policies Win at $B \ge 260$
+- At **$B = 180$ tokens**, 1-doc/step `c_q_no_cost` (**`65.2%`** @ `147` tok) and `c_q_hybrid_curiosity` (**`64.7%`** @ `147` tok) outperform all 2-doc/step policies (`60.2%–61.7%`).
+- **Honest nulls:** `c_q_hybrid_curiosity` vs. `c_q_no_cost` (`+1.00 pp` HO $p_{\text{holm}}=0.513$; `-1.33 pp` HO2 $p_{\text{holm}}=0.275$) and `committee_plus_sheaf` vs. `committee_disagreement_rag` (`+0.17 pp` $p_{\text{holm}}=1.0$).
 
 ---
 
-## 2. Methodological Lessons from Five Adversarial Audit Rounds
+## 2. Methodological Lessons Across Six Audit Rounds
 
-### Lesson 1: Shortcuts Move One Layer Down Until Both Generator and Agent Are Structural
-Across Rounds 1–4, every time we patched an obvious shortcut in the extractor or agent, a subtler one survived one layer down:
-- **Round 1:** Title keywords & length shortcuts → fixed via neutral shared titles & native matched lengths.
-- **Round 2:** Hard-coded 90-day date margin → fixed via close/coarse/undated variants & unified DEV threshold pre-registration.
-- **Round 3:** 8 held-out-only regex patterns, 6 held-out cue words, and `"legacy"` false-chain keywords → deleted in `v0.4.0`.
-- **Round 4 (`U1–U3`):** Direction verb lists (`_ACTIVE_PROVIDER_VERB_RE` leaking held-out/sealed/probe verbs), resolver-only `{val_c1} and {val_c2}` back-references (12/12 vs 0/24), and planted 270/270 false-link date order → **all structurally removed in `v0.5.0`**:
-  - Direction verb lists deleted completely → **undirected `linked_to` graph** traversed from the query root entity (`test_link_direction_not_list_based`).
-  - Multi-quantity value clauses (`"At 50% load, ..."`) handled via **DEV-learned metric-to-unit mapping + comma-clause locality** (`val_multiquant` **`87.0% / 86.0%`** macro).
-  - Back-references randomized ~50/50 across resolvers, contradictions, and echoes (`test_backref_not_label`) + **pairwise Condorcet weighted evidence** (`contra_ref` **`65.0% / 70.0%`**, identical to base; `res_prelim` **`0` wrong answers**).
-  - False-chain dates sampled independently (`pairwise AUROC = 0.476 / 0.515 <= 0.65`) + 2nd independent corroborating link document (`fc_flip` **`70.0% / 70.0%`**, **0.0 pp** shift on Held-Out).
+### Lesson 1: Recall Without Precision Breaks on Ordinary Negative Examples (`Round 5 X1–X4`)
+Once Rounds 1–4 solved wording recall (confirmed at **`86–90%`** on two completely unseen auditor-held families `S4` and `S5`), Round 5 immediately exposed the mirror-image defect — **precision**:
+- Accepting every 2-entity sentence as an undirected link broke on negated links (`"X does not use Y"`), shared components, and neutral comparison co-mentions (`100% → 6.7%`).
+- Counting distinct `doc_id`s without shingle deduplication let verbatim copies spoof independent corroboration (`66.7% → 30.0%`).
+- Matching `"supersed..."` without active-vs-passive grammar let `"This reading was later superseded"` invert resolution (`65.0% → 32.5%`).
+- Using `[^.;]+` truncated `"12.5 ms"` to `"12"`, and omitting comma grouping turned `"1,250 ms"` into `"250 ms"`.
 
-### Lesson 2: Commit Order Cannot Seal Templates from the Person Writing the Extractor
-In `v0.4.0`, committing a 3rd template family (`746bde3`) 5 minutes before the extractor (`4b57f46`) did not prevent a sealed-only verb (`supplies`) from entering `_ACTIVE_PROVIDER_VERB_RE`. In `v0.5.0`, we:
-1. Renamed the in-repo 3rd split honestly to `heldout2` (`V1c`).
-2. Introspected **every** compiled `re.Pattern` in `auditor.py` and `rag_agent.py` against DEV vs. `heldout`/`heldout2` (`test_extractor_not_fitted_to_heldout`).
-3. Recorded the external auditor-held sealed family's `SHA-256` (`a4617ed6…`) in `preregistration.json` (`V1d`) so truly unseen transfer is verified by an external party without ever exposing the wording to the implementer.
+In `v0.6.0`, every one of those negative examples is now tested directly AND included natively in all three benchmark splits (`clean_multihop` holds `100.0%`; `old_superseded` jumped `32.5% → 78.3%`; `echo_superseded` jumped `46.7% → 90.0%` with `1` wrong answer).
 
-### Lesson 3: Report Honest Abstention & Remaining Failure Modes Instead of Inflating Accuracy
-When planted labels are removed, accuracy drops to reflect genuine epistemic difficulty:
-- On `contradiction_audit`, `fisher_rao` went from `100.0%` (`v0.4.0`, relying on 12/12 resolver-only back-references) to **`65.0%` Held-Out (`78 ok / 23 abst / 19 wrong`) / `70.0%` Held-Out 2 (`84 ok / 23 abst / 13 wrong`)** (`v0.5.0`).
-- Breaking accuracy down by orthogonal generator factors shows exactly why: without a newer copy-echo (`has_nonresolving_newest=False`), `fisher_rao` gets **`90.3%` (`56 ok / 6 abst / 0 wrong`)**; with a newer copy-echo (`has_nonresolving_newest=True`), accuracy drops to **`37.9%` (`22 ok / 17 abst / 19 wrong`)** because DEV-only `_PROVISIONAL_RE` only recognizes 2/4 held-out and 1/4 held-out 2 echo phrasings.
-- Similarly, running the **unchanged** Round-3 `r3_cues_c` probe via committed `experiments/run_perturbation_probes.py` yields **`50.8%` (`61 ok / 33 abst / 26 wrong`)** on Held-Out and **`58.3%` (`70 ok / 31 abst / 19 wrong`)** on Held-Out 2 — cutting wrong answers from `59 → 26` via calibrated abstention whenever both date and back-reference are stripped.
-
-### Lesson 4: Never Publish a Table Without Committing the Exact Script That Generated It
-In `v0.4.0`, README Table 3 reported `cues_c = 100%` from an uncommitted ad-hoc script that preserved back-referenced values, whereas the published Round-3 probe gave `50.8%`. In `v0.5.0`, [`experiments/run_perturbation_probes.py`](experiments/run_perturbation_probes.py) is committed in the pre-registration commit (`e035ba1`) and writes [`results/perturbation_probes.json`](results/perturbation_probes.json), making every stress-test number 100% reproducible.
+### Lesson 2: Always Verify Evaluator Metrics Against Ground Truth & Programmatically Check Docs
+- Counting `witness.resolved == True` without checking `doc.kind == "resolution"` hid a `32%` wrong-resolution rate in `v0.5.0` Table 4. Splitting `correct` vs. `wrong` exposed a real partial-corpus bug (2-doc back-reference resolving prematurely before the resolver was read); fixing it dropped wrong resolutions to `0.07` per instance and turned `c_q_active`'s Held-Out advantage into a statistically significant win on **correct-only** resolutions ($p_{\text{holm}} \le 0.0153$).
+- Never hand-transcribe benchmark tables without an automated check: [`experiments/verify_readme_tables.py`](experiments/verify_readme_tables.py) now verifies README Tables 1 and 4 against `results/*.json` on every release.
+- Never run agent behavioral tests on held-out evaluation seeds (`1000–1029`, `2000–2029`) before the freeze (`test_no_heldout_eval_in_tests`).

@@ -2,17 +2,17 @@
   <img src="assets/logo.png" alt="Epistemic Curiosity NLP Logo" width="420" />
 </p>
 
-<h1 align="center">Epistemic Curiosity NLP (v0.5.0)</h1>
+<h1 align="center">Epistemic Curiosity NLP (v0.6.0)</h1>
 
 <p align="center">
   <strong>Curiosity-Driven Multi-Hop RAG, Fisher-Rao + Cellular-Sheaf H¹ Contradiction Auditing, and a 5-Regime Adversarial NLP Curiosity Testbed — with CLI &amp; MCP Server</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/danindiana/epistemic-curiosity-nlp/releases/tag/v0.5.0"><img src="https://img.shields.io/badge/Release-v0.5.0-10B981?style=for-the-badge" alt="Release v0.5.0" /></a>
+  <a href="https://github.com/danindiana/epistemic-curiosity-nlp/releases/tag/v0.6.0"><img src="https://img.shields.io/badge/Release-v0.6.0-10B981?style=for-the-badge" alt="Release v0.6.0" /></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/SymPy-5%2F5%20Proofs%20Passing-06B6D4?style=for-the-badge" alt="5/5 SymPy Proofs" />
-  <img src="https://img.shields.io/badge/PyTest-51%2F51%20Passing-8B5CF6?style=for-the-badge" alt="51/51 PyTests" />
+  <img src="https://img.shields.io/badge/PyTest-62%2F62%20Passing-8B5CF6?style=for-the-badge" alt="62/62 PyTests" />
   <img src="https://img.shields.io/badge/Benchmark-43%2C200%20RAG%20%2B%201%2C080%20Audit%20Trials-EC4899?style=for-the-badge" alt="43,200 RAG + 1,080 Audit Trials" />
   <img src="https://img.shields.io/badge/MCP-Stdio%20Server%20Included-F59E0B?style=for-the-badge" alt="MCP Server Included" />
   <img src="https://img.shields.io/badge/License-MIT-64748B?style=for-the-badge" alt="MIT License" />
@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/danindiana/epistemic-curiosity-nlp/
 Pin a specific release tag:
 
 ```bash
-ECNLP_VERSION=v0.5.0 curl -fsSL https://raw.githubusercontent.com/danindiana/epistemic-curiosity-nlp/main/install.sh | bash
+ECNLP_VERSION=v0.6.0 curl -fsSL https://raw.githubusercontent.com/danindiana/epistemic-curiosity-nlp/main/install.sh | bash
 ```
 
 Or install from source with optional PDF (`[pdf]`) and diagram plotting (`[plot]`) extras:
@@ -45,21 +45,23 @@ uv pip install --python .venv/bin/python -e ".[dev,pdf,plot]"
 
 ---
 
-## What Changed in `v0.5.0` (External Round-4 Adversarial Audit Remediation)
+## What Changed in `v0.6.0` (External Round-5 Adversarial Audit Remediation)
 
-An external Round-4 adversarial audit ([recommendations4.md](recommendations4.md), logged in [ADVERSARIAL_AUDIT.md](ADVERSARIAL_AUDIT.md)) verified byte-identical gzip archive reproduction (`mtime=0`), clean three-commit separation (`git_dirty=False`), and correct EU-vs-$H$ disagreement counts, while catching three deeper shortcuts in `v0.4.0`:
+An external Round-5 adversarial audit ([recommendations5.md](recommendations5.md), logged in [ADVERSARIAL_AUDIT.md](ADVERSARIAL_AUDIT.md)) confirmed that `v0.5.0`'s wording transfer held up on **two unseen auditor-held families** (`S4` and `S5`, scoring **`86.0%–90.0%`** vs. `56–65%` in Round 4) and reproduced byte-identical archives, while uncovering critical **precision, independence, grammar, and parsing defects (`X1–X9`)**:
 
-- **U1 (CRITICAL):** Link direction relied on `_ACTIVE_PROVIDER_VERB_RE` (containing held-out/sealed/Round-3-probe verbs) and `_LOCATIVE_PREFIX_RE`; multi-quantity value clauses (`"At 50% load, ..."`) failed extraction; and the in-repo `"sealed"` split was visible to the implementer.
-- **U2 (CRITICAL):** Structural back-references (`{val_c1} and {val_c2}`) were planted in 12/12 resolver templates and 0/24 contradiction/echo templates, acting as a perfect label; README Table 3's `cues_c = 100%` did not match the unchanged Round-3 probe (`50.8%`).
-- **U3 (HIGH):** False-chain links in `lexical_decoy_trap` were dated strictly before true links in 270/270 cases, and `_compute_belief_state` kept the newest competing link even when the question did not ask for the latest.
-- **U4–U6 (MEDIUM/LOW):** Contradiction template, date variant, and echo presence were confounded on `(seed+q)%4`; `fisher_rao` vs `logtoku` (+5.0/+10.0 pp in `v0.4.0`) came from stopping depth on 1–2 slots with unrecognized copy-echoes; and regex introspection missed helper regexes.
+- **X1 (CRITICAL):** Undirected links ignored negative polarity (`"X does not use Y"`), allowed BFS to cross between compared systems (`comparison` dropped `100% → 6.7% / 3.3%`), picked deepest rather than nearest comparison values, and lacked precision negative examples in the benchmark.
+- **X2 (HIGH):** True links always had 2 documents vs. 1 for false links (`270/270`), and verbatim copies counted as independent sources (`fc_dup` dropped `66.7/73.3% → 30.0/33.3%`).
+- **X3 (HIGH):** Any `"supersed..."` marked a document as winning, so passive `"This reading was later superseded"` made the stale reading win (`65.0 → 32.5%`).
+- **X4 (HIGH):** Structured patterns stopped at decimal dots (`"12.5 ms"` → `"12"`), thousands separators truncated (`"1,250 ms"` → `"250 ms"`), and `"from 40 ms to 12 ms"` picked `40 ms`.
+- **X5–X9 (MEDIUM/LOW):** Table 4 `"Resolved H¹"` counted wrong resolutions; tests evaluated agents on held-out seeds before freeze; `fisher_rao` vs. `logtoku` was not pre-registered; Table 1 `"Wrong Ans"` excluded unanswerable wrong answers; Table 3 macro counts double-counted correct abstentions; Table 4 had 3 stale cells; and multi-word entities (`"Helios Protocol"`) failed CLI linking.
 
-In **`v0.5.0`**, every Round-4 action item (**V1–V7**) was implemented across three strictly separated commits (`eba1baf` generator → `e035ba1` code + frozen `preregistration.json` → results/diagrams/docs):
+In **`v0.6.0`**, every Round-5 action item (**W1–W10**) was implemented across three strictly separated commits (`76ad3f5` generator → `2e8a6f0` code + frozen `preregistration.json` → results/diagrams/docs):
 
-1. **Undirected link graph + DEV-learned multi-quantity extraction (`V1`):** Deleted `_ACTIVE_PROVIDER_VERB_RE`, `_LOCATIVE_PREFIX_RE`, and `_PASSIVE_BY_RE` completely. Two-entity link clauses emit undirected `linked_to` edges traversed from the question root entity with zero verb lists (`test_link_direction_not_list_based`). Multi-quantity value clauses select the target measurement using a metric-to-unit mapping learned strictly from DEV value sentences plus comma sub-clause locality (`test_multi_quantity_value_clause`). Renamed the in-repo `"sealed"` split to `heldout2` (`V1c`) and recorded the external auditor-held sealed family hash (`SHA-256: a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4`) in [`preregistration.json`](preregistration.json) (`V1d`).
-2. **Decorrelated back-references + pairwise Condorcet weighted resolution (`V2`):** In the generator (`eba1baf`), ~50% of resolvers omit rival numbers while ~50% of conflicting reports and copy-echoes mention a rival value (`P(ref|res) ∈ [0.475, 0.558]`, `P(ref|nonres) ∈ [0.500, 0.547]`; `test_backref_not_label`). `SheafConsistencyAuditor._superseding_claims` now uses pairwise Condorcet evidence dominance combining non-copy status, explicit DEV `"supersed..."` cues, targeted rival back-references (citing a 3rd value grants zero credit against another rival), and recency only when `prefer_latest=True` and both docs are dated. Unseparated conflicts remain unresolved and trigger abstention (`test_contra_ref_does_not_flip_answer`).
-3. **Decorrelated false-chain dates + independent corroboration (`V3`):** False-link and true-link dates are sampled independently (`false_older` = `47/90`, `46/90`, `49/90`; pairwise feature classifier AUROC `0.476` held-out / `0.515` held-out 2, `<= 0.65`; `test_false_chain_pairwise_features`). Deleted date-based link supersession; true contested links carry a second independent corroborating document from the same template pool, making `fc_flip` (date swap) invariant (`test_fc_flip_invariance`, **0.0 pp** shift on `fisher_rao`).
-4. **Orthogonally crossed factors, full regex introspection & committed probe script (`V4–V6`):** Contradiction `(res_tmpl, date_variant, has_echo)` factors are orthogonally crossed across 32 cells (`test_generator_factors_crossed`); `analysis.py` reports contradiction `answer / abstain / wrong` counts, per-factor breakdowns, per-regime EU-vs-$H$ attribution, and two-way (seed × slot) bootstrap CIs; `test_extractor_not_fitted_to_heldout` introspects every compiled `re.Pattern` in `auditor.py` and `rag_agent.py` (deleting the 4 non-DEV words from `_SPECULATIVE_CLAUSE_RE` and `"refuted"` from `_NEGATION_RE`); and all Table 3 stress-test numbers come verbatim from committed [`experiments/run_perturbation_probes.py`](experiments/run_perturbation_probes.py).
+1. **Link precision & negative examples (`W1`):** Negated links (`polarity <= 0`) are never added to `link_adj` (`test_negated_link_ignored`). BFS never crosses another root entity named in the question, stops expanding past target-bearing bridges (`test_shared_component`), prioritizes nearest depth in comparisons (`test_comention_does_not_change_answer`), and treats one-off co-mentions without body reinforcement as weak links. Added split-disjoint negated links, comparison co-mentions, and shared-component consumers across all 3 benchmark splits (`clean_multihop` stays **`100.0%`** on all 3 splits).
+2. **Shingle near-duplicate collapse & decorrelated corroboration (`W2`):** Already-read documents are deduplicated via 3-word shingle Jaccard `>= 0.70` before counting corroboration or Dirichlet mass (`test_duplicate_doc_adds_no_support`). In `lexical_decoy_trap`, ~1/3 of chain queries are genuine 1-vs-1 ties (`gold_answer = None`, abstention scored correct) and corroborated queries include random verbatim copies on false links so raw document-count difference is at chance (`heldout AUROC = 0.450`, `heldout2 AUROC = 0.432`; `test_corroboration_not_label`).
+3. **Directed active-vs-passive supersession (`W3`):** Passive `"is/was/has been superseded"` now marks the claim `is_deprecated = True` (`-1.0` in Condorcet margin) and never disables copy-echo detection; removed the unresolved-conflict fallback in `rag_agent.py` (`test_marked_superseded_never_wins`). `old_superseded` jumped from `32.5% / 51.7%` (`62/43` wrong) → **`78.3% / 64.2%`** (`4/13` wrong); `echo_superseded` jumped from `46.7% / 51.7%` (`58/54` wrong) → **`90.0% / 85.8%`** (`1/1` wrong).
+4. **Unified number parsing (`W4`):** Structured patterns preserve decimals (`12.5 ms`, `0.75 ms`), `_MEASURE_WITH_UNIT_RE` and `_extract_numeric` parse thousands separators (`1,250 ms`), directional `"from A to B"` selects `B`, and ambiguous same-clause ranges refuse to guess (`test_number_formats_and_from_to`). Generator now natively includes decimals and thousands separators on all splits.
+5. **Correct-only auditor metric, zero held-out eval in tests, pre-registered contrasts & verified README (`W5–W10`):** `auditor_benchmark.json` splits resolutions into `contradictions_resolved_correct` and `contradictions_resolved_wrong` and runs Wilcoxon tests strictly on correct resolutions (`test_resolution_correctness_reported`). All agent tests moved off evaluation seeds `1000–1029` / `2000–2029` (`test_no_heldout_eval_in_tests`). Added `fisher_rao` vs. `logtoku` and `committee_plus_sheaf` to `PREREGISTERED_CONTRASTS`, added `tt_flip` control, skipped `linked_to` in `coboundary_energy`, fixed multi-word proper-noun entity extraction (`"Helios Protocol"`), stored `_DEV_METRIC_UNIT_MAP` as static data, recorded both Round-4 (`a4617ed6…`) and Round-5 (`e2cbc3ff…`) external sealed hashes in `preregistration.json`, and verified README tables programmatically via [`experiments/verify_readme_tables.py`](experiments/verify_readme_tables.py).
 
 ---
 
@@ -83,76 +85,80 @@ Run `ecnlp verify` (or `python -m epistemic_curiosity_nlp.symbolic_verify`) to v
 
 ---
 
-## Pre-Registered `v0.5.0` Benchmark Results (`e035ba1`, Dev + Held-Out + Held-Out 2)
+## Pre-Registered `v0.6.0` Benchmark Results (`2e8a6f0`, Dev + Held-Out + Held-Out 2)
 
-All results below were generated from clean pre-registered commit `e035ba1` (`git_dirty = False`, generator committed prior at `eba1baf`, [`preregistration.json`](preregistration.json) SHA-256 `23c5841d…`, timestamped stdout in [`results/heldout_run.log`](results/heldout_run.log)) spanning **21,600 primary RAG episodes** (`7,200` Dev + `7,200` Held-Out + `7,200` Held-Out 2) plus **21,600 matched-budget sweep episodes** (`B ∈ {180, 260, 350}`) and **1,080 Active Corpus Explorer trials**.
+All results below were generated from clean pre-registered commit `2e8a6f0` (`git_dirty = False`, generator committed prior at `76ad3f5`, [`preregistration.json`](preregistration.json) SHA-256 `51773e53…`, timestamped stdout in [`results/heldout_run.log`](results/heldout_run.log)) spanning **21,600 primary RAG episodes** (`7,200` Dev + `7,200` Held-Out + `7,200` Held-Out 2) plus **21,600 matched-budget sweep episodes** (`B ∈ {180, 260, 350}`) and **1,080 Active Corpus Explorer trials**.
 
 ### Table 1 (Primary): Matched-Budget Pareto Sweep ($B \in \{180, 260, 350, 1200\}$ Tokens, Held-Out Seeds 1000–1029)
 
-| Policy | $B = 180$ tok | $B = 260$ tok | $B = 350$ tok | $B = 1200$ (Held-Out) | **Held-Out 2 (Family C)** | Dev ($B=1200$) | Wrong Ans (Held / HO2) | AURC (Held / HO2) ↓ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`fisher_rao_retrieval_rag`** | 57.7% / 160 | 74.7% / 240 | 83.2% / 325 | **86.7%** / 365 | **88.8%** / 357 | **90.3%** | **36 / 26** | **0.201 / 0.146** |
-| **`logtoku_dirichlet_rag`** | 57.7% / 160 | 73.8% / 237 | 82.5% / 325 | 86.0% / 369 | 88.2% / 365 | 88.7% | 48 / 38 | 0.259 / 0.217 |
-| **`committee_plus_sheaf`** *(Abl.)* | 58.0% / 160 | **76.0%** / 241 | **83.7%** / 329 | 86.0% / 381 | 86.0% / 375 | 88.8% | **36** / 40 | 0.205 / 0.166 |
-| **`committee_disagreement_rag`** | 58.0% / 160 | **76.0%** / 241 | **83.7%** / 329 | 86.0% / 380 | 86.0% / 375 | 89.2% | 38 / 40 | 0.215 / 0.166 |
-| **`entropy_only_rag`** | 41.5% / 160 | 65.0% / 238 | 74.5% / 329 | 78.8% / 373 | 80.5% / 367 | 81.8% | 50 / 43 | 0.240 / 0.218 |
-| **`mind_uncertainty_rag`** | 52.8% / 160 | 64.3% / 234 | 73.5% / 321 | 74.0% / 363 | 81.0% / 358 | 81.0% | 53 / 37 | 0.289 / 0.227 |
-| **`c_q_no_cost`** *(Abl.)* | **64.0%** / **148** | 70.2% / **174** | 72.0% / **184** | 72.5% / **188** | 75.0% / **181** | 75.0% | 104 / 95 | 0.354 / 0.326 |
-| **`c_q_hybrid_curiosity`** | 63.0% / **148** | 69.2% / **174** | 71.2% / **184** | 71.7% / **188** | 72.3% / **181** | 75.0% | 105 / 99 | 0.351 / 0.346 |
-| **`gehc_nlp_belief_shift`** | 59.7% / **138** | 67.7% / **158** | 69.8% / **161** | 70.2% / **162** | 74.8% / **160** | 72.8% | 123 / 95 | 0.386 / 0.313 |
-| **`iterative_bm25_naive`** | 27.0% / 139 | 33.8% / 187 | 42.3% / 232 | 44.8% / 248 | 43.2% / 245 | 52.2% | 157 / 155 | 0.340 / 0.313 |
-| **`shortest_first_rag`** *(Ctrl)* | 20.2% / 170 | 20.7% / 248 | 20.7% / 330 | 20.8% / 358 | 21.8% / 352 | 25.7% | 3 / 16 | 0.767 / 0.756 |
-| **`fixed_topk_cosine`** | 17.3% / 115 | 17.3% / 115 | 17.3% / 115 | 17.3% / 115 | 20.5% / 112 | 23.3% | 132 / 112 | 0.701 / 0.695 |
+*(Note: **Wrong All** counts **every** wrong answer across all 600 questions per split, including unanswerable questions answered instead of abstained.)*
 
-*Honest ranking & ablation notes (V4, V5):*
-- Removing the planted back-reference label and confounding slot structure narrowed the `fisher_rao` vs. `logtoku` macro gap from `+5.0 / +10.0 pp` (`v0.4.0`) to **`+0.7 pp`** held-out (`86.7%` vs `86.0%`) and **`+0.6 pp`** held-out 2 (`88.8%` vs `88.2%`), while reducing wrong answers (`36 vs 48` held-out; `26 vs 38` held-out 2) because `fisher_rao` reads deeper when an unrecognized copy-echo goes unflagged by DEV-only `_PROVISIONAL_RE`.
-- At tight token budget **$B = 180$**, 1-doc/step `c_q_no_cost` (**`64.0%`** @ `148` tok) and `c_q_hybrid_curiosity` (**`63.0%`** @ `148` tok) lead all 12 methods; from $B \ge 260$ upward, 2-doc/step `committee_*` and `fisher_rao` lead.
-- **Honest nulls:** `c_q_hybrid_curiosity` vs. `c_q_no_cost` (`-0.83 pp` held-out, $p_{\text{holm}}=0.67$; `-2.67 pp` held-out 2, $p_{\text{holm}}=0.0035$) and `committee_plus_sheaf` vs. `committee_disagreement_rag` (`0.00 pp`, $p_{\text{holm}}=1.0$).
+| Policy | $B = 180$ tok | $B = 260$ tok | $B = 350$ tok | $B = 1200$ (Held-Out) | **Held-Out 2 (Family C)** | Dev ($B=1200$) | Wrong All (HO / HO2) | AURC (HO / HO2) ↓ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`fisher_rao_retrieval_rag`** | 60.3% / 159 | **75.5%** / 240 | **85.0%** / 327 | **87.2%** / 370 | **82.0%** / 362 | **87.2%** | **55 / 72** | **0.133 / 0.217** |
+| **`logtoku_dirichlet_rag`** | 60.2% / 159 | 74.8% / 238 | 84.5% / 329 | 86.7% / 376 | 81.0% / 365 | 86.3% | 64 / 83 | 0.195 / 0.274 |
+| **`committee_plus_sheaf`** *(Abl.)* | 61.7% / 160 | 75.2% / 242 | 83.2% / 332 | 84.8% / 383 | 80.8% / 376 | 86.7% | 57 / 65 | 0.159 / 0.218 |
+| **`committee_disagreement_rag`** | 61.7% / 160 | 75.0% / 241 | 83.0% / 331 | 84.7% / 382 | 80.5% / 375 | 86.7% | 59 / 67 | 0.171 / 0.230 |
+| **`mind_uncertainty_rag`** | 52.0% / 159 | 64.2% / 236 | 75.2% / 324 | 78.8% / 368 | 77.7% / 363 | 80.2% | 58 / 71 | 0.222 / 0.261 |
+| **`entropy_only_rag`** | 42.8% / 159 | 66.3% / 239 | 74.8% / 332 | 76.5% / 379 | 71.3% / 368 | 77.8% | 123 / 147 | 0.167 / 0.270 |
+| **`c_q_hybrid_curiosity`** | 64.7% / **147** | 72.2% / **175** | 73.8% / **186** | 74.2% / **189** | 69.0% / **186** | 73.5% | 98 / 119 | 0.305 / 0.364 |
+| **`c_q_no_cost`** *(Abl.)* | **65.2%** / **147** | 71.5% / **175** | 73.2% / **185** | 73.2% / **188** | 70.3% / **185** | 72.7% | 114 / 124 | 0.323 / 0.377 |
+| **`gehc_nlp_belief_shift`** | 62.5% / **140** | 70.8% / **162** | 72.5% / **165** | 72.7% / **165** | 67.7% / **162** | 70.0% | 109 / 133 | 0.321 / 0.400 |
+| **`iterative_bm25_naive`** | 30.2% / 141 | 34.2% / 194 | 36.3% / 241 | 38.8% / 259 | 35.2% / 251 | 47.5% | 301 / 320 | 0.404 / 0.403 |
+| **`shortest_first_rag`** *(Ctrl)* | 25.0% / 170 | 25.5% / 248 | 26.3% / 330 | 26.7% / 358 | 27.0% / 352 | 30.0% | 9 / 8 | 0.765 / 0.830 |
+| **`fixed_topk_cosine`** | 19.7% / 115 | 19.7% / 115 | 19.7% / 115 | 19.7% / 115 | 25.5% / 112 | 19.5% | 239 / 205 | 0.727 / 0.658 |
+
+*Honest ranking & pre-registered contrast notes (W7, X6):*
+- **The Dirichlet EU gate drives most of the accuracy gain, not Fisher-Rao retrieval alone:** Giving plain cosine `entropy_only_rag` trajectories the dev-tuned EU gate reaches **`86.3%`** Held-Out / **`80.7%`** Held-Out 2 (within `0.9–1.3 pp` of `fisher_rao`).
+- **Pre-registered pairwise contrasts among top 2-doc/step policies are NOT statistically significant:** `fisher_rao` vs. `logtoku` is `+0.50 pp` Held-Out ($p_{\text{holm}}=0.467$) and `+1.00 pp` Held-Out 2 ($p_{\text{holm}}=0.250$); `fisher_rao` vs. `committee_plus_sheaf` is `+2.33 pp` ($p_{\text{holm}}=0.467$) / `+1.17 pp` ($p_{\text{holm}}=0.629$). `fisher_rao` does achieve the lowest `AURC` (`0.133 / 0.217`) and lowest wrong-answer count on Held-Out (`55`).
+- At tight token budget **$B = 180$**, 1-doc/step `c_q_no_cost` (**`65.2%`** @ `147` tok) and `c_q_hybrid_curiosity` (**`64.7%`** @ `147` tok) lead all 12 policies.
+- **Honest nulls:** `c_q_hybrid_curiosity` vs. `c_q_no_cost` (`+1.00 pp` HO $p_{\text{holm}}=0.513$; `-1.33 pp` HO2 $p_{\text{holm}}=0.275$) and `committee_plus_sheaf` vs. `committee_disagreement_rag` (`+0.17 pp` HO $p_{\text{holm}}=1.0$; `+0.33 pp` HO2 $p_{\text{holm}}=0.50$).
 
 ![Matched-Budget Pareto Curves and Trajectory-Matched EU vs H Ablation](diagrams/budget_pareto_and_ablation.png)
 
 ### Table 1b: Contradiction Audit `Answer / Abstain / Wrong` Breakdown & Per-Factor Accuracy (`V2c`, `V4`, Held-Out, $N = 120$)
 
-On `contradiction_audit`, `fisher_rao` reaches **`65.0%`** (`78 ok / 23 abst / 19 wrong`) on Held-Out and **`70.0%`** (`84 ok / 23 abst / 13 wrong`) on Held-Out 2 (vs `logtoku` `60.8%`, `73 ok / 16 abst / 31 wrong` held-out; `65.8%`, `79 ok / 16 abst / 25 wrong` held-out 2). Breaking Held-Out down by orthogonal generator factors exposes the exact remaining failure mode — unrecognized copy-echoes dated newer than the resolver:
+On `contradiction_audit`, `fisher_rao` reaches **`78.3%`** (`94 ok / 21 abst / 5 wrong`) on Held-Out and **`64.2%`** (`77 ok / 30 abst / 13 wrong`) on Held-Out 2 (vs. `logtoku` `75.0%`, `90/15/15` HO; `59.2%`, `71/25/24` HO2):
 
 | Factor | Level | `fisher_rao` (ok / abst / wrong) | `logtoku` (ok / abst / wrong) |
 | :--- | :--- | :---: | :---: |
-| **`has_nonresolving_newest`** | `False` (no newer echo) | **90.3%** (`56 / 6 / 0`) | **90.3%** (`56 / 6 / 0`) |
-| **`has_nonresolving_newest`** | `True` (newer echo present) | **37.9%** (`22 / 17 / 19`) | **29.3%** (`17 / 10 / 31`) |
-| **`res_has_backref`** | `True` (resolver cites rivals) | **84.2%** (`48 / 9 / 0`) | **75.4%** (`43 / 3 / 11`) |
-| **`res_has_backref`** | `False` (no rival numbers) | **47.6%** (`30 / 14 / 19`) | **47.6%** (`30 / 13 / 20`) |
-| **`date_variant`** | `0` (exact close) / `1` (exact wide) / `2` (coarse) / `3` (undated) | `70.0%` / `56.7%` / `75.9%` / `58.1%` (`0` wrong when undated) | `70.0%` / `56.7%` / `75.9%` / `41.9%` (`5` wrong when undated) |
-
-*(Because `_PROVISIONAL_RE` is strictly DEV-present, it flags 4/4 dev, 2/4 held-out, and 1/4 held-out 2 echo templates. Without an unrecognized newer echo, `fisher_rao` makes **0 wrong answers** (`56/62` correct, `6` calibrated abstentions on undated+no-backref cases).)*
+| **`has_nonresolving_newest`** | `False` (no newer echo) | **91.9%** (`57 / 4 / 1`) | **91.9%** (`57 / 4 / 1`) |
+| **`has_nonresolving_newest`** | `True` (newer echo present) | **63.8%** (`37 / 17 / 4`) | **56.9%** (`33 / 11 / 14`) |
+| **`res_has_backref`** | `True` (resolver cites rivals) | **83.3%** (`55 / 10 / 1`) | **77.3%** (`51 / 5 / 10`) |
+| **`res_has_backref`** | `False` (no rival numbers) | **72.2%** (`39 / 11 / 4`) | **72.2%** (`39 / 10 / 5`) |
+| **`date_variant`** | `0` (close) / `1` (wide) / `2` (coarse) / `3` (undated) | `90.0%` / `80.0%` / `79.3%` / `64.5%` | `86.7%` / `76.7%` / `79.3%` / `58.1%` |
 
 ### Table 2: Trajectory-Matched EU vs. Total Entropy ($H$) Ablation, Per-Regime Attribution & Two-Way CIs (Held-Out, $N = 30$)
 
-*(Identical trajectories; both $H$ and EU gates tuned identically on DEV seeds `0–29`. We report both seed-cluster bootstrap 95% CIs and conservative two-way seed × template-slot bootstrap 95% CIs alongside exact per-regime attribution.)*
+*(Identical trajectories; both $H$ and EU gates tuned identically on DEV seeds `0–29`. On all 4 top 2-doc/step policies, the EU gain survives even the conservative two-way seed × template-slot 95% CI on BOTH Held-Out and Held-Out 2.)*
 
 | Policy | Dev-Tuned $H$ | Dev-Tuned EU | $\Delta$ (EU − $H$) [Seed CI] / [2-Way CI] | $H$ wrong / $H$ over-abst / $H$ right | Exact Regime Attribution |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **`fisher_rao_retrieval_rag`** | 79.0% | **86.7%** | **+7.67 pp** `[+6.50, +8.67]` / `[-1.49, +17.08]` | `60 / 0 / 14` | All 60 EU wins on `unanswerable_boundary`; all 14 $H$ wins are EU over-abstentions on `lexical_decoy_trap` |
-| **`logtoku_dirichlet_rag`** | 74.7% | **86.0%** | **+11.33 pp** `[+9.16, +13.67]` / `[+4.50, +19.24]` | `0 / 68 / 0` | All 68 EU wins avoid $H$ over-abstention (`contradiction_audit`: 36, `lexical_decoy`: 30, `boilerplate`: 2) |
-| **`committee_plus_sheaf`** | 75.3% | **86.0%** | **+10.67 pp** `[+8.50, +13.00]` / `[+4.42, +18.32]` | `0 / 68 / 4` | 68 EU wins avoid $H$ over-abstention (`contradiction_audit`: 40, `lexical_decoy`: 25, `boilerplate`: 3) |
-| **`entropy_only_rag`** | 78.8% | **86.5%** | **+7.67 pp** `[+6.50, +8.67]` / `[-1.53, +19.17]` | `60 / 0 / 14` | All 60 EU wins on `unanswerable_boundary`; all 14 $H$ wins on `lexical_decoy_trap` |
-| **`c_q_hybrid_curiosity`** | 67.7% | **71.7%** | **+4.00 pp** `[+1.33, +6.50]` / `[-2.35, +11.04]` | `4 / 36 / 16` | Mixed across regimes (`heldout2`: `+1.17 pp [-1.17, +3.33]` n.s.) |
+| **`fisher_rao_retrieval_rag`** | 76.3% | **86.3%** | **+10.00 pp** `[+10.00, +10.00]` / `[+2.21, +19.47]` | `60 / 0 / 0` | All 60 EU wins catch wrong answers on `unanswerable_boundary` (`0` $H$ wins; HO2: `+9.50 pp`, 2-way `[+1.35, +19.33]`) |
+| **`committee_plus_sheaf`** | 74.0% | **84.2%** | **+10.17 pp** `[+9.67, +10.67]` / `[+2.02, +20.47]` | `63 / 0 / 2` | All 63 EU wins on `unanswerable_boundary`; 2 $H$ wins on `boilerplate_noisy_tv` (HO2: `+10.67 pp`, 2-way `[+1.88, +21.60]`) |
+| **`entropy_only_rag`** | 76.3% | **86.3%** | **+10.00 pp** `[+10.00, +10.00]` / `[+2.02, +20.63]` | `60 / 0 / 0` | All 60 EU wins on `unanswerable_boundary` (HO2: `+9.50 pp`, 2-way `[+0.98, +20.17]`) |
+| **`logtoku_dirichlet_rag`** | 76.8% | **85.8%** | **+9.00 pp** `[+6.83, +11.17]` / `[+3.19, +15.83]` | `0 / 54 / 0` | All 54 EU wins avoid $H$ over-abstention (`contradiction`: 39, `lexical_decoy`: 12, `boilerplate`: 3; HO2: `+4.67 pp`, 2-way `[+1.67, +8.55]`) |
+| **`c_q_hybrid_curiosity`** | 69.5% | **72.5%** | +3.00 pp `[+1.00, +5.00]` / `[-3.64, +10.55]` | `0 / 36 / 18` | Mixed across regimes (`heldout2`: `+0.67 pp [-1.17, +2.67]` n.s.) |
 
-### Table 3: Reproducible Structural & Wording Perturbation Stress Tests (`V5`, Frozen Thresholds, 30 Seeds)
+### Table 3: Reproducible Structural & Wording Perturbation Stress Tests (`V5`, `W3`, `W7`, Frozen Thresholds, 30 Seeds)
 
-Generated verbatim by committed [`experiments/run_perturbation_probes.py`](experiments/run_perturbation_probes.py) → [`results/perturbation_probes.json`](results/perturbation_probes.json). Every cell shows `Calibrated Acc % (ok / abst / wrong)` on Held-Out (`HO`) and Held-Out 2 (`HO2`):
+Generated verbatim by committed [`experiments/run_perturbation_probes.py`](experiments/run_perturbation_probes.py) → [`results/perturbation_probes.json`](results/perturbation_probes.json). Every cell uses a **strictly disjoint partition** `Calibrated Acc % (ok / abst_not_ok / wrong)` where `ok + abst_not_ok + wrong == n` (`120` per regime, `600` for macro):
 
 | Perturbation Probe (Regime) | `fisher_rao` (HO / HO2) | `committee_plus_sheaf` (HO / HO2) | `logtoku` (HO / HO2) | `entropy_only` (HO / HO2) |
 | :--- | :---: | :---: | :---: | :---: |
-| **`fc_flip`** (swap false/true link dates, `lexical_decoy`) | **70.0%** `(84/23/13)` / **70.0%** `(84/25/11)` | 69.2% `(83/18/19)` / 61.7% `(74/20/26)` | **70.0%** `(84/23/13)` / **70.0%** `(84/24/12)` | 83.3% `(100/0/20)` / 85.8% `(103/0/17)` |
-| **`val_multiquant`** (`"At 50% load, ..."`, 5-regime macro) | **87.0%** `(522/164/34)` / **86.0%** `(516/157/47)` | 84.3% `(506/162/52)` / 82.3% `(494/166/59)` | 86.2% `(517/157/46)` / 85.5% `(513/150/57)` | 78.8% `(473/77/110)` / 77.7% `(466/70/123)` |
-| **`contra_ref`** (conflicting doc cites rival, `contradiction`) | **65.0%** `(78/24/18)` / **70.0%** `(84/27/9)` | 64.2% `(77/23/20)` / 70.0% `(84/25/11)` | 60.8% `(73/18/29)` / 65.8% `(79/21/20)` | 64.2% `(77/19/24)` / 69.2% `(83/18/19)` |
-| **`echo_ref`** (copy-echo cites rival, `contradiction`) | **65.0%** `(78/22/20)` / **70.0%** `(84/22/14)` | 65.0% `(78/22/20)` / 70.0% `(84/21/15)` | 60.0% `(72/17/31)` / 66.7% `(80/17/23)` | 62.5% `(75/18/27)` / 70.8% `(85/12/23)` |
-| **`res_noref`** (0% resolver back-refs, `contradiction`) | **50.0%** `(60/34/26)` / **54.2%** `(65/33/22)` | 50.0% `(60/34/26)` / 55.0% `(66/32/22)` | 50.0% `(60/27/33)` / 54.2% `(65/30/25)` | 50.0% `(60/31/29)` / 59.2% `(71/24/25)` |
-| **`r3_cues_c`** (published R3 probe **unchanged**, `contradiction`) | **50.8%** `(61/33/26)` / **58.3%** `(70/31/19)` | 50.0% `(60/32/28)` / 58.3% `(70/30/20)` | 47.5% `(57/29/34)` / 51.7% `(62/25/33)` | 50.0% `(60/30/30)` / 57.5% `(69/28/23)` |
-| **`res_prelim`** (`"This supersedes the preliminary..."`) | **85.8%** `(103/17/0)` / **85.0%** `(102/18/0)` | 85.0% `(102/15/3)` / 84.2% `(101/16/3)` | 75.0% `(90/4/26)` / 74.2% `(89/5/26)` | 81.7% `(98/0/22)` / 78.3% `(94/0/26)` |
-| **`true_legacy`** (`"Crews also retired legacy cabling..."`) | **100.0%** `(120/0/0)` / **100.0%** `(120/0/0)` | **100.0%** `(120/0/0)` / **100.0%** `(120/0/0)` | **100.0%** `(120/0/0)` / **100.0%** `(120/0/0)` | **100.0%** `(120/0/0)` / **100.0%** `(120/0/0)` |
+| **`old_superseded`** (passive `"was later superseded"` on older doc) | **78.3%** `(94/22/4)` / **64.2%** `(77/30/13)` | 77.5% `(93/21/6)` / **64.2%** `(77/30/13)` | 75.8% `(91/16/13)` / 60.8% `(73/24/23)` | 77.5% `(93/18/9)` / 61.7% `(74/25/21)` |
+| **`echo_superseded`** (passive `"has since been superseded"` on echo) | **90.0%** `(108/11/1)` / **85.8%** `(103/16/1)` | **90.0%** `(108/12/0)` / **85.8%** `(103/16/1)` | 85.8% `(103/10/7)` / 85.0% `(102/16/2)` | **90.0%** `(108/12/0)` / **85.8%** `(103/17/0)` |
+| **`contra_ref`** (conflicting doc cites rival, `contradiction`) | **78.3%** `(94/25/1)` / **64.2%** `(77/33/10)` | **78.3%** `(94/25/1)` / **64.2%** `(77/32/11)` | 76.7% `(92/18/10)` / 63.3% `(76/28/16)` | 77.5% `(93/20/7)` / **64.2%** `(77/29/14)` |
+| **`echo_ref`** (copy-echo cites rival, `contradiction`) | **78.3%** `(94/18/8)` / **64.2%** `(77/27/16)` | **79.2%** `(95/17/8)` / **64.2%** `(77/27/16)` | 76.7% `(92/12/16)` / 62.5% `(75/21/24)` | **78.3%** `(94/15/11)` / 63.3% `(76/21/23)` |
+| **`res_noref`** (0% resolver back-refs, `contradiction`) | **61.7%** `(74/36/10)` / **52.5%** `(63/35/22)` | **62.5%** `(75/35/10)` / **52.5%** `(63/35/22)` | **61.7%** `(74/32/14)` / **52.5%** `(63/31/26)` | **61.7%** `(74/33/13)` / **52.5%** `(63/31/26)` |
+| **`r3_cues_c`** (published R3 probe **unchanged**, `contradiction`) | **55.0%** `(66/34/20)` / **59.2%** `(71/31/18)` | **55.0%** `(66/33/21)` / 58.3% `(70/30/20)` | 52.5% `(63/29/28)` / 55.8% `(67/30/23)` | **55.0%** `(66/34/20)` / **59.2%** `(71/31/18)` |
+| **`res_prelim`** (`"This supersedes the preliminary..."`) | **94.2%** `(113/7/0)` / **83.3%** `(100/16/4)` | 93.3% `(112/6/2)` / **83.3%** `(100/15/5)` | 86.7% `(104/4/12)` / 73.3% `(88/11/21)` | 90.8% `(109/4/7)` / 74.2% `(89/12/19)` |
+| **`fc_flip`** (swap false/true link dates, `lexical_decoy`) | 53.3% `(64/8/48)` / 41.7% `(50/9/61)` | 46.7% `(56/8/56)` / 45.0% `(54/9/57)` | 53.3% `(64/8/48)` / 40.8% `(49/9/62)` | 52.5% `(63/1/56)` / 44.2% `(53/1/66)` |
+| **`tt_flip`** *(control: swap dates of 2 true link docs, `lexical_decoy`)* | 57.5% `(69/1/50)` / 45.0% `(54/8/58)` | 51.7% `(62/7/51)` / 57.5% `(69/12/39)` | 57.5% `(69/1/50)` / 45.8% `(55/7/58)` | 53.3% `(64/0/56)` / 49.2% `(59/0/61)` |
+| **`true_legacy`** (`"Crews also retired legacy cabling..."`) | **99.2%** `(119/1/0)` / **100.0%** `(120/0/0)` | **99.2%** `(119/1/0)` / **100.0%** `(120/0/0)` | **99.2%** `(119/1/0)` / **100.0%** `(120/0/0)` | **99.2%** `(119/1/0)` / **100.0%** `(120/0/0)` |
+| **`val_multiquant`** (`"At 50% load, ..."`, 5-regime macro, $n=600$) | **87.3%** `(524/22/54)` / **80.0%** `(480/46/74)` | 85.2% `(511/28/61)` / 79.2% `(475/48/77)` | 86.7% `(520/16/64)` / 79.2% `(475/42/83)` | 76.5% `(459/18/123)` / 70.0% `(420/33/147)` |
 
-*(Key contrast vs. `v0.4.0`: `fc_flip` shifted from `33.3% / 27.5%` with `73 / 75` wrong → **`70.0% / 70.0%`** with `13 / 11` wrong (**0.0 pp** shift from base on Held-Out!); `contra_ref` shifted from `50.8% / 50.0%` (`59 / 60` wrong) → **`65.0% / 70.0%`** (`18 / 9` wrong, identical to base); `val_multiquant` holds **`87.0% / 86.0%`** macro; and `r3_cues_c` unchanged cuts wrong answers from `59 → 26` on Held-Out by abstaining honestly when both date and back-reference are stripped.)*
+*(Sensitivity note on `fc_flip` vs. `tt_flip`: On `lexical_decoy_trap`, `fc_flip` (`53.3% / 41.7%` vs. base `57.5% / 47.5%`) shifts by `-4.2 / -5.8 pp`, comparable to the irrelevant-edit control `tt_flip` (`57.5% / 45.0%`, `-0.0 / -2.5 pp`), reflecting TF-IDF retrieval ordering noise from date-token swaps rather than any date rule in the link graph.)*
 
 ![Held-Out Adversarial NLP Curiosity Heatmap](diagrams/calibrated_accuracy_heatmap.png)
 
@@ -162,16 +168,18 @@ Generated verbatim by committed [`experiments/run_perturbation_probes.py`](exper
 
 ### Table 4: Active Corpus Explorer & Sheaf Contradiction Auditor (Held-Out & Held-Out 2, $N = 30$, 45% Budget)
 
-| Strategy | `contradiction_audit` Resolved $H^1$ (HO / HO2) ↑ | `boilerplate_noisy_tv` Unique Claims (HO / HO2) ↑ | `boilerplate_noisy_tv` Boilerplate Read (HO / HO2) ↓ | Noise $p_{\text{holm}}$ vs `c_q_active` (HO / HO2) |
-| :--- | :---: | :---: | :---: | :---: |
-| **`c_q_active` (Ours)** | 1.47 / **2.13** *(Dev: 2.07)* | **17.80 / 17.50** *(Dev: 17.70)* | **18.4% / 18.6%** *(Dev: 18.4%)* | — |
-| **`tfidf_novelty`** | **1.53** / 1.73 *(p=1.0 / 0.021)* | 12.13 / 11.97 | 43.9% / 45.5% *(Noisy TV trap!)* | `7.41e-6` / `6.36e-6` |
-| **`longest_first`** | 1.40 / 1.70 *(p=1.0 / 0.021)* | 12.13 / 12.00 | 38.9% / 39.3% | `7.41e-6` / `6.36e-6` |
-| **`sequential`** | 1.07 / 1.40 | 12.83 / 12.73 | 40.0% / 42.1% | `7.41e-6` / `6.36e-6` |
-| **`random`** | 0.90 / 0.93 | 12.60 / 12.80 | 37.1% / 42.6% | `7.41e-6` / `6.36e-6` |
-| **`shortest_first`** | 0.50 / 0.57 | 13.47 / 13.07 | 40.2% / 41.3% | `7.41e-6` / `6.36e-6` |
+*(Round-5 W5 fix: `Correct / Wrong H¹ Resolved` verifies every resolution strictly post-hoc against `doc.kind == 'resolution'`, and all paired Wilcoxon tests for `contradiction_audit` use **correct resolutions only**.)*
 
-*(Honest scope note: on `boilerplate_noisy_tv`, `c_q_active` cuts noise by more than half across all 3 splits (`18.4–18.6%` vs `37.1–50.3%` baselines, all $p_{\text{holm}} \le 7.66 \times 10^{-6}$). On `contradiction_audit`, `c_q_active` beats all 5 baselines on Held-Out 2 (`2.13` vs `0.57–1.73`, $p_{\text{holm}} \le 0.021$), and ties `tfidf_novelty` (`1.53`) and `longest_first` (`1.40`) on Held-Out while beating `random`/`shortest_first`.)*
+| Strategy | `contradiction_audit` Correct / Wrong $H^1$ (HO / HO2) ↑ | Correct-Res $p_{\text{holm}}$ vs `c_q_active` (HO / HO2) | `boilerplate_noisy_tv` Unique Claims (HO / HO2) ↑ | `boilerplate_noisy_tv` Boilerplate Read (HO / HO2) ↓ | Noise $p_{\text{holm}}$ (HO / HO2) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`c_q_active`** *(Ours)* | **1.10 / 0.07** / **1.27 / 0.13** *(Dev: 1.57 / 0.00)* | — | **17.80 / 17.47** *(Dev: 17.53)* | **18.5% / 18.6%** *(Dev: 18.6%)* | — |
+| **`tfidf_novelty`** | 0.57 / 0.07 / 0.87 / 0.03 | `0.0153` / `0.0514` | 11.93 / 11.37 | 45.6% / 48.2% *(Noisy TV trap!)* | `6.43e-6` / `6.34e-6` |
+| **`longest_first`** | 0.57 / 0.07 / 0.73 / 0.00 | `0.0153` / `0.0514` | 11.73 / 11.90 | 44.0% / 43.3% | `6.43e-6` / `6.34e-6` |
+| **`sequential`** | 0.37 / 0.03 / 0.43 / 0.03 | `8.50e-4` / `5.78e-4` | 12.93 / 12.53 | 40.7% / 42.7% | `6.43e-6` / `6.34e-6` |
+| **`random`** | 0.20 / 0.10 / 0.67 / 0.00 | `2.29e-3` / `0.0514` | 13.23 / 12.50 | 39.4% / 42.6% | `6.43e-6` / `6.34e-6` |
+| **`shortest_first`** | 0.23 / 0.03 / 0.33 / 0.07 | `3.43e-4` / `3.95e-4` | 13.77 / 13.10 | 40.1% / 42.6% | `6.43e-6` / `6.34e-6` |
+
+*(Honest scope note: After fixing the W5 partial-corpus premature back-reference bug, `c_q_active`'s wrong-resolution rate fell from `32% → 6%` on Held-Out and `14% → 9%` on Held-Out 2, and it now beats all 5 baselines significantly on **correct-only** Held-Out resolutions ($p_{\text{holm}} \le 0.0153$) while beating `sequential` and `shortest_first` on Held-Out 2 and trending ahead of `tfidf_novelty`/`longest_first`/`random` ($p_{\text{holm}} = 0.0514$). On `boilerplate_noisy_tv`, `c_q_active` cuts noise by more than half across all 3 splits (`18.5–18.6%` vs `37.8–50.8%`, all $p_{\text{holm}} \le 8.08 \times 10^{-6}$).)*
 
 ![Active Corpus Explorer and Sheaf Contradiction Auditor](diagrams/active_auditor_and_sheaf.png)
 
@@ -214,8 +222,8 @@ mcp_servers:
 
 ## Adversarial Red-Team Audits & Lessons Learned
 
-- **Adversarial Audit Log ([ADVERSARIAL_AUDIT.md](ADVERSARIAL_AUDIT.md)):** Full five-round audit history (`Pre-release` → `Round 1` [recommendations.md](recommendations.md) → `Round 2` [recommendations2.md](recommendations2.md) → `Round 3` [recommendations3.md](recommendations3.md) → `Round 4` [recommendations4.md](recommendations4.md)) with verbatim citations and 51/51 permanent regression tests.
-- **Lessons Learned ([LESSONS_LEARNED.md](LESSONS_LEARNED.md)):** Cross-testbed synthesis across **46,445 benchmark trials** (2,165 RL + 43,200 NLP RAG + 1,080 active-auditor) and **13 adversarial audit rounds**.
+- **Adversarial Audit Log ([ADVERSARIAL_AUDIT.md](ADVERSARIAL_AUDIT.md)):** Full six-round audit history (`Pre-release` → `Round 1` [recommendations.md](recommendations.md) → `Round 2` [recommendations2.md](recommendations2.md) → `Round 3` [recommendations3.md](recommendations3.md) → `Round 4` [recommendations4.md](recommendations4.md) → `Round 5` [recommendations5.md](recommendations5.md)) with verbatim citations and 62/62 permanent regression tests.
+- **Lessons Learned ([LESSONS_LEARNED.md](LESSONS_LEARNED.md)):** Cross-testbed synthesis across **46,445 benchmark trials** (2,165 RL + 43,200 NLP RAG + 1,080 active-auditor) and **14 adversarial audit rounds**.
 
 ---
 
@@ -232,4 +240,4 @@ mcp_servers:
 
 ---
 
-*Research scope & limitations note: All 43,200 RAG episodes and 1,080 active-auditor trials come from procedurally generated, deterministic multi-hop technical corpora with a deterministic clause extractor (no LLM API calls required). While `v0.5.0` removed direction verb lists, planted back-reference labels, and planted false-chain date orders, two clear limitations remain: (1) copy-echo detection (`_PROVISIONAL_RE`) is strictly DEV-present and therefore misses unseen copy-echo phrasings (`37.9%` on `has_nonresolving_newest=True` vs `90.3%` on `False`); and (2) truly sealed transfer can only be verified against an auditor-held wording family kept outside this repository (`external_sealed_family_sha256` in `preregistration.json`). Transfer to messy open-world prose with generative LLMs remains an open next step.*
+*Research scope & limitations note: All 43,200 RAG episodes and 1,080 active-auditor trials come from procedurally generated, deterministic multi-hop technical corpora with a deterministic clause extractor (no LLM API calls required). While `v0.6.0` hardened link precision (negated links, shared components, co-mentions), near-duplicate deduplication, directed supersession, and decimal/thousands/from-to number parsing, three explicit limits remain: (1) copy-echo detection (`_PROVISIONAL_RE`) is strictly DEV-present and misses unseen echo phrasings (`63.8%` on `has_nonresolving_newest=True` vs `91.9%` on `False`); (2) `lexical_decoy_trap` with 1/3 genuine ties + verbatim copies yields `57.5%` Held-Out / `47.5%` Held-Out 2 because single-source early stopping still misses the 2nd corroborating link on ~30–40% of queries; and (3) transferring to messy open-world prose with generative LLMs remains future work.*

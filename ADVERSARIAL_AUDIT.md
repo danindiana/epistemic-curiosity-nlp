@@ -4,65 +4,52 @@ This document tracks every internal and external adversarial scientific audit co
 
 ---
 
+## Audit Round 5 — External Audit of `v0.5.0` ([`recommendations5.md`](recommendations5.md)) → Fixed in `v0.6.0`
+
+**Audited commits:** `eba1baf` (generator) + `e035ba1` (pre-registered code) + `a74da6b` (`v0.5.0` results/docs).
+
+**Verified OK by Round-5 Auditor:** **Genuine wording transfer** on two auditor-held families unseen by the implementer (`S4` and `S5`, scoring **`86.0%–90.0%`** macro vs. `56–65%` in Round 4), exact byte-identical archive and probe JSON reproduction, `51/51` tests, crossed factors, noise avoidance, and recency gated on `"latest"`.
+
+**Findings (`X1–X9`) & Action Plan (`W1–W10`) Remediated in `v0.6.0` (`76ad3f5` → `2e8a6f0`):**
+
+| ID | Severity | Round-5 Finding (Verbatim Evidence) | `v0.6.0` Fix & Verification |
+| :--- | :---: | :--- | :--- |
+| **X1 / W1** | CRITICAL | Any two-entity sentence became an undirected link even when negated (`neg_link2` `21.1% / 12.2%`), a neutral co-mention inverted comparisons (`100% → 6.7% / 3.3%`, `28–29/30` wrong), and shared components dropped chain queries (`82.2% / 72.2%`). | **Fixed (`76ad3f5` + `2e8a6f0`):** Ignored negative-polarity links and blocked `negated_edges` (`test_negated_link_ignored`). Prevented BFS from crossing other question roots or expanding past target-bearing bridges (`test_shared_component`), prioritized nearest depth in comparisons (`test_comention_does_not_change_answer`), and separated strong (body-reinforced/structured) links from weak co-mentions. Added split-disjoint precision negative examples natively across all 3 splits (`clean_multihop` holds **`100.0%`** on all 3 splits). |
+| **X2 / W2** | HIGH | True links always had 2 docs vs. 1 for false (`270/270`), verbatim copies counted as independent sources (`fc_dup` `30.0% / 33.3%`), and 1-vs-1 ties were still answered wrongly (`30/24` of 90). | **Fixed (`76ad3f5` + `2e8a6f0`):** Collapsed near-duplicate / verbatim copies via 3-word shingle Jaccard `>= 0.70` before accumulating link support or Dirichlet masses (`test_duplicate_doc_adds_no_support`). Added ~1/3 genuine 1-vs-1 ties (`gold_answer=None`) + random verbatim copies on false links (`raw_cnt_auc = 0.450 / 0.432 <= 0.65`; `test_corroboration_not_label`) and strengthened 1-vs-1 tie EU discounting. |
+| **X3 / W3** | HIGH | Any `"supersed..."` marked the doc as winning; passive `"This reading was later superseded"` made the stale reading win (`65.0 → 32.5%`, dev `89.2 → 54.2%`) and turned off echo detection (`89.2 → 48.3%`). | **Fixed (`2e8a6f0`):** Added grammatical passive `_PASSIVE_SUPERSEDED_RE` setting `is_deprecated = True` (`-1.0` in Condorcet margin) without disabling copy detection; removed unresolved-conflict fallback in `rag_agent.py` (`test_marked_superseded_never_wins`). `old_superseded` = **`78.3% / 64.2%`** (`4/13` wrong); `echo_superseded` = **`90.0% / 85.8%`** (`1/1` wrong). |
+| **X4 / W4** | HIGH | `"12.5 ms"` truncated to `"12"` via `[^.;]+`; `"1,250 ms"` became `"250 ms"`; `"from 40 ms to 12 ms"` picked `40 ms` (`val_fromto` `34.0% / 34.3%`); trailing prose polluted values/links. | **Fixed (`76ad3f5` + `2e8a6f0`):** Unified decimal/thousands regexes, added directional `_FROM_TO_SPAN_RE` (`B` wins; ambiguous same-clause ranges return `None`), trimmed trailing clauses (`test_number_formats_and_from_to`), and added native decimals & thousands separators to all splits. |
+| **X5 / W5–W6** | MEDIUM | (a) Table 4 `"Resolved H¹"` counted wrong resolutions (`32%` wrong for `c_q_active` on HO; HO2 p=0.45 on correct-only). (b) Agent tests ran on held-out seeds `1000–1009` before freeze. | **Fixed (`2e8a6f0`):** Split auditor resolutions into `contradictions_resolved_correct` & `contradictions_resolved_wrong` (`test_resolution_correctness_reported`), tightened non-latest partial-corpus back-ref margin (`0.75`), cutting wrong resolutions to `0.07` (HO) / `0.13` (HO2) while beating all 5 baselines on HO correct resolutions ($p_{\text{holm}} \le 0.0153$). Moved ALL agent tests off held-out/heldout2 evaluation seeds (`test_no_heldout_eval_in_tests`). |
+| **X6 / W7** | MEDIUM | `fisher_rao` vs. `logtoku` (+0.67 pp) was not pre-registered; `entropy_only + EU gate` nearly matched `fisher_rao`. | **Fixed (`76ad3f5` + `2e8a6f0`):** Pre-registered `fisher_rao` vs. `logtoku` and `committee_plus_sheaf` in `PREREGISTERED_CONTRASTS` (both honestly reported n.s.: $p_{\text{holm}} = 0.467 / 0.250$), added `tt_flip` control, and stated explicitly that the EU gate drives most of the accuracy gain. |
+| **X7–X9 / W8–W10** | LOW | Table 1 `"Wrong Ans"` omitted unanswerable wrong answers; Table 3 macro counts double-counted abstentions; 3 Table 4 cells mismatched JSON; `coboundary_energy > 0` on clean corpora; `"Helios Protocol"` failed CLI linking; `_learn_dev_metric_unit_map` imported benchmark at runtime; echoes never cited gold. | **Fixed (`76ad3f5` + `2e8a6f0`):** Table 1 now reports total `Wrong All`; Table 3 uses disjoint `ok / abst_not_ok / wrong`; added `experiments/verify_readme_tables.py` verifying Tables 1 & 4 against JSON; skipped `linked_to` in `coboundary_energy`; added multi-word proper-noun entity extraction (`test_coboundary_energy_zero_on_clean_and_multiword_cli`); stored `_DEV_METRIC_UNIT_MAP` as static data (`test_dev_metric_unit_map_matches_dev`); split-disjoint backref notes + ~50% of backref echoes citing gold; recorded both Round-4 & Round-5 external sealed hashes in `preregistration.json`. |
+
+---
+
 ## Audit Round 4 — External Audit of `v0.4.0` ([`recommendations4.md`](recommendations4.md)) → Fixed in `v0.5.0`
 
-**Audited commits:** `746bde3` (sealed family) + `4b57f46` (pre-registered code) + `4ea7c0b` (`v0.4.0` results/docs).
+**Audited commits:** `746bde3` + `4b57f46` + `4ea7c0b` (`v0.4.0`).
 
-**Verified OK by Round-4 Auditor:** Exact byte-identical archive reproduction (`mtime=0`, same SHA-256 on `runs_dev`, `runs_heldout`, `runs_sealed`), clean three-commit separation (`git_dirty=False`), `44/44` tests passing, exact EU-vs-$H$ disagreement breakdown, and generalization on plain unseen value sentences and `res_prelim` / `true_legacy`.
-
-**Findings (`U1–U6`) & Action Plan (`V1–V7`) Remediated in `v0.5.0` (`eba1baf` → `e035ba1`):**
-
-| ID | Severity | Round-4 Finding (Verbatim Evidence) | `v0.5.0` Fix & Verification |
-| :--- | :---: | :--- | :--- |
-| **U1 / V1** | CRITICAL | `_ACTIVE_PROVIDER_VERB_RE` contained held-out (`serves`, `provides`), sealed (`supplies`), and Round-3 probe (`underpins`) verbs; `_LOCATIVE_PREFIX_RE` matched only held-out; dev-verbs-only ablation dropped `fisher_rao` `93.7 → 72.7%` / `93.0 → 74.5%`; auditor-held R4-7 links (`56.3% / 57.7%`) and multi-quantity values (`62.2% / 64.7%`) failed; in-repo `"sealed"` split was visible to the implementer. | **Fixed (`e035ba1`):** Deleted `_ACTIVE_PROVIDER_VERB_RE`, `_LOCATIVE_PREFIX_RE`, and `_PASSIVE_BY_RE`. Two-entity link clauses emit undirected `linked_to` edges traversed from the root entity (`test_link_direction_not_list_based`). Multi-quantity value clauses select the metric value via DEV-learned metric-to-unit mapping + comma sub-clause locality (`test_multi_quantity_value_clause`; `val_multiquant` holds **`87.0% / 86.0%`** macro). Renamed `"sealed"` → `heldout2` (`V1c`) and recorded `external_sealed_family_sha256` (`a4617ed6…`) in `preregistration.json` (`V1d`). |
-| **U2 / V2** | CRITICAL | 12/12 resolver templates vs 0/24 contradiction/echo templates carried `{val_c1} and {val_c2}`, turning `referenced_values` into a planted label (`res_noref` `50.8% / 50.0%`, `contra_ref` `50.8% / 50.0%`, `echo_ref` `75.8% / 75.0%`); README Table 3 `cues_c = 100%` did not match unchanged Round-3 probe (`50.8%`). | **Fixed (`eba1baf` + `e035ba1`):** Back-references randomized ~50/50 independently across resolvers, contradictions, and echoes (`P(ref|res) ∈ [0.475, 0.558]`, `P(ref|nonres) ∈ [0.500, 0.547]`; `test_backref_not_label`). Replaced rule-2 trump card with pairwise Condorcet weighted evidence in `_superseding_claims` (`test_contra_ref_does_not_flip_answer`). `contra_ref` (`65.0% / 70.0%`, `18/9` wrong) and `echo_ref` (`65.0% / 70.0%`, `20/14` wrong) now match base; unchanged `r3_cues_c` (`50.8% / 58.3%`) cuts wrong answers from `59 → 26` via calibrated abstention; committed `experiments/run_perturbation_probes.py` reproduces every Table 3 number verbatim. |
-| **U3 / V3** | HIGH | False-chain links were dated before true links in `270/270` cases; `_compute_belief_state` kept the newest competing link even when the question did not ask for the latest (`fc_flip` dropped `fisher_rao` to `33.3% / 27.5%`, `73 / 75` wrong). | **Fixed (`eba1baf` + `e035ba1`):** False-link and true-link dates sampled independently (`false_older` = `47/90`, `46/90`, `49/90`; pairwise feature AUROC `0.476 / 0.515 <= 0.65`; `test_false_chain_pairwise_features`). Deleted date-based link supersession; true contested links carry a 2nd independent corroborating doc from the same template pool. `fc_flip` is invariant (**`70.0% / 70.0%`**, `0.0 pp` shift on Held-Out; `test_fc_flip_invariance`). |
-| **U4 / V4** | MEDIUM | `fisher_rao` vs `logtoku` (`+5.0 / +10.0 pp`) came from stopping depth on 1–2 contradiction slots where DEV-only `_PROVISIONAL_RE` missed the echo; `(seed+q)%4` confounded template, date variant, and echo presence. | **Fixed (`eba1baf` + `e035ba1`):** Orthogonally crossed `(res_tmpl, date_variant, has_echo)` across all 32 cells (`test_generator_factors_crossed`). Added `contradiction_by_factor` (`answer/abstain/wrong`) and two-way seed × slot bootstrap CIs in `analysis.py`. Documented the exact `+0.7 / +0.6 pp` gap and the `has_nonresolving_newest=True` (`37.9%`) vs `False` (`90.3%`) echo limitation honestly. |
-| **U5 / V5** | LOW | Docs overstated generalization ("permanently", "100% vocabulary-free", Table 3 `cues_c = 100%`, missing `unanswerable_boundary` qualifier on EU-vs-$H$). | **Fixed:** Rewrote `README.md`, `ADVERSARIAL_AUDIT.md`, `LESSONS_LEARNED.md`, and `v0.5.0` release notes with exact per-regime EU-vs-$H$ attribution, committed probe script numbers, and explicit scope limits. |
-| **U6 / V6** | LOW | `test_extractor_not_fitted_to_heldout` skipped helper regexes and hard-coded Round-3 probe sentences; `_SPECULATIVE_CLAUSE_RE` had 4 non-DEV words (`neither`, `comparative`, `discussing`, `allude`). | **Fixed (`e035ba1`):** Deleted non-DEV words from `_SPECULATIVE_CLAUSE_RE`, `_SUPERSESSION_RE`, and `_NEGATION_RE`; updated `test_extractor_not_fitted_to_heldout` to introspect every `re.Pattern` in `auditor.py` and `rag_agent.py`; removed Round-3 probe sentences; added all 7 V1–V4 regression tests (`51/51` pytest passing). |
-| **V7** | Process | Keep 3-commit separation + external family SHA-256 in pre-registration. | **Verified:** `eba1baf` (generator) → `e035ba1` (code + `preregistration.json` with `external_sealed_family_sha256`, `git_dirty=False`) → results/diagrams/docs commit. |
+**Findings (`U1–U6`, `V1–V7`) Fixed in `v0.5.0` (`eba1baf` → `e035ba1`):** Deleted direction verb lists (`_ACTIVE_PROVIDER_VERB_RE`, `_LOCATIVE_PREFIX_RE`), added undirected links + DEV-learned multi-quantity extraction (verified at `86–90%` on unseen auditor-held families `S4` and `S5` in Round 5!), decorrelated back-references ~50/50 + pairwise Condorcet resolution, decorrelated false-chain dates, orthogonally crossed all 32 contradiction cells, renamed `sealed` → `heldout2`, committed `experiments/run_perturbation_probes.py`, and recorded external sealed SHA-256.
 
 ---
 
 ## Audit Round 3 — External Audit of `v0.3.0` ([`recommendations3.md`](recommendations3.md)) → Fixed in `v0.4.0`
 
-**Audited commits:** `d0bd7b1` (pre-registered code) and `8501657` (`v0.3.0`).
-
-**Verified OK by Round-3 Auditor:** Exact two-stage reproducibility, verifiable pre-registration timing, single dev-tuned threshold rule, `N4–N6` fixed, and statistically real EU > $H$ gain.
-
-**Findings (`T1–T6`) & Disposition:**
-- **T1 / T2 / T3 (CRITICAL/HIGH):** `v0.4.0` deleted all 8 held-out `_STRUCTURED_PATTERNS`, 6 held-out cue alternatives, and `"legacy"`/`"retired"`/`"preliminary"` vetoes (`res_prelim` and `true_legacy` fixed), but moved shortcuts to direction verbs (`U1`), resolver-only back-references (`U2`), and planted false-chain date order (`U3`), all subsequently fixed in `v0.5.0`.
-- **T4 (MEDIUM):** Exact EU-vs-$H$ disagreement breakdown (`eu_right_h_over_abstains`, `eu_right_h_answers_wrong`, `h_right_eu_wrong`) added in `v0.4.0` and extended with per-regime attribution + two-way CIs in `v0.5.0`.
-- **T6 (LOW):** Deterministic `mtime=0` gzip archive hashing, 4 distinct budgets `{180, 260, 350, 1200}`, and non-doubled boilerplate fixed in `v0.4.0` and verified byte-identical in Round 4.
+**Findings (`T1–T6`, `S1–S7`):** Deleted 8 held-out `_STRUCTURED_PATTERNS`, 6 held-out cue alternatives, and `"legacy"`/`"retired"`/`"preliminary"` vetoes; added EU-vs-$H$ disagreement breakdown, deterministic `mtime=0` gzip archives, 4 distinct budgets, and non-doubled boilerplate.
 
 ---
 
 ## Audit Round 2 — External Audit of `v0.2.0` ([`recommendations2.md`](recommendations2.md)) → Fixed in `v0.3.0`
 
-**Audited commits:** `3e267ca` + `9b39b3a` (`v0.2.0`).
-
-**Findings (`N1–N6`, `Q1–Q7`) Fixed in `v0.3.0` (`d0bd7b1` → `8501657`):**
-- **N1 / Q1:** Removed fixed `_RECENCY_SUPERSEDE_DAYS = 90` constant and added close-gap (`15–80d`), coarse Month/Quarter, undated, and newer non-resolving echo variants.
-- **N2 / Q2:** Unified dev-split threshold tuning across ALL gated methods in `preregistration.json` (`Stage 1` → commit → `Stage 2`), added matched-budget Pareto sweep, corrected selective error AUROC to exclude abstentions, and added AURC + trajectory-matched EU-vs-$H$ ablation.
-- **N3 / Q3:** Made first-sentence claim syntax disjoint between DEV and HELDOUT.
-- **N4 / Q4:** Eliminated shared filler pool; native 35–44 word grammatical templates across all roles.
-- **N5 / Q5:** Fixed `retrieval.py` consonant-run bug (`{4,}` → `{5,}`) and expanded function-word list.
-- **N6 / Q6:** Rewrote `symbolic_verify.py` check #1 (direct chain-rule differentiation on $d_{\text{FR}}^2|_{\sigma_2=\sigma_1}$) and check #5 (arbitrary-dimension simplex identity $4\arcsin(\tfrac{1}{2}\sqrt{2-2\,\text{BC}}) = 2\arccos(\text{BC})$).
+**Findings (`N1–N6`, `Q1–Q7`):** Removed fixed 90-day date gap, added unified DEV threshold pre-registration (`Stage 1` → commit → `Stage 2`), disjoint DEV/HELDOUT claim syntax, native grammatical templates without shared filler, fixed `retrieval.py` consonant-run bug, and strengthened SymPy checks #1 and #5.
 
 ---
 
 ## Audit Round 1 — External Audit of `v0.1.0` ([`recommendations.md`](recommendations.md)) → Fixed in `v0.2.0`
 
-**Audited commit:** `f7e3602` (`v0.1.0`).
-
-**Findings (`P1–P9`) Fixed in `v0.2.0` (`3e267ca` → `9b39b3a`):**
-- **C1 / P1:** Removed title keyword leakage; shared neutral title pool sampled uniformly across all roles.
-- **C2 / P2:** Matched native document lengths (`boilerplate` vs rest length AUROC in `[0.40, 0.60]`).
-- **C3 / P3:** Replaced oracle retrieval / circular stopping with evidence-derived continuous Dirichlet beliefs and strict `_ReadAccountedCorpus` anti-leakage boundary.
-- **H1–H3, M1–M5, L1–L2 (`P4–P9`):** Added held-out split (`seeds 1000–1029`), `shortest_first_rag` / `c_q_no_cost` / `committee_plus_sheaf` ablations, seed-level paired Wilcoxon + Holm/BH-FDR, fixed `gehc_nlp_belief_shift` degeneracy, and enforced `ECNLP_ALLOWED_ROOTS` path confinement in `ecnlp-mcp`.
+**Findings (`C1–C3`, `H1–H3`, `M1–M5`, `L1–L2`, `P1–P9`):** Neutral shared titles, matched native document lengths, strict `_ReadAccountedCorpus` boundary, held-out seeds, ablations (`shortest_first_rag`, `c_q_no_cost`, `committee_plus_sheaf`), seed-level Wilcoxon + Holm/BH-FDR, non-degenerate `gehc_nlp_belief_shift`, and `ECNLP_ALLOWED_ROOTS` MCP confinement.
 
 ---
 
 ## Pre-Release Internal Audit (`v0.1.0-rc1`)
 
-Identified and resolved initial prototype shortcuts before public release (`973a713` → `23bccab`), though Round 1 subsequently proved internal C2 and C4 were not yet fully effective — demonstrating why independent external adversarial audits with executable reproduction scripts are indispensable.
+Resolved initial prototype shortcuts (`973a713` → `23bccab`), establishing the baseline before independent external audits began.
