@@ -4077,11 +4077,17 @@ def test_r12_e6_e7_e8_e9_e10_authority_40_withdrawals_negation_links_md_verifier
     shutil.copytree(repo_root / "results", vdir / "results")
     for fn in ("README.md", "preregistration.json", "recommendations9.md", "recommendations10.md", "recommendations11.md"):
         shutil.copy2(repo_root / fn, vdir / fn)
+    import re as _re_e10
+
     orig_rm = (vdir / "README.md").read_text(encoding="utf-8")
-    (vdir / "README.md").write_text(
-        orig_rm.replace("`fisher_rao` `0.156 vs 0.178`", "`fisher_rao` `0.156 vs 0.174`", 1),
-        encoding="utf-8",
+    tampered_aurc = _re_e10.sub(
+        r"(`fisher_rao`\s+`)(\d\.\d{3})\s+vs\s+(\d\.\d{3})(`)",
+        r"\g<1>\g<2> vs 0.999\g<4>",
+        orig_rm,
+        count=1,
     )
+    assert tampered_aurc != orig_rm
+    (vdir / "README.md").write_text(tampered_aurc, encoding="utf-8")
     assert any("prose AURC" in e for e in vmod.verify_readme(vdir))
     (vdir / "README.md").write_text(orig_rm.replace("75.8% / 76.7%", "85.8% / 76.7%", 1), encoding="utf-8")
     assert any("EXTERNAL_TRANSFER" in e for e in vmod.verify_readme(vdir))
