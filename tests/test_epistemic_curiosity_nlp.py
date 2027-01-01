@@ -4095,5 +4095,120 @@ def test_r12_e6_e7_e8_e9_e10_authority_40_withdrawals_negation_links_md_verifier
     assert any("EXTERNAL_TRANSFER" in e for e in vmod.verify_readme(vdir))
 
 
+def test_r13_v0130_sweep_qualifier_canon_withdrawal_scoping_and_no_metric(tmp_path: pathlib.Path) -> None:
+    """v0.14.0 internal adversarial sweep fixes:
+    1. Structured & Markdown qualifier canonicalization (tail-end -> tail, idle-state -> idle,
+       sleep-state -> sleep, standby-state -> standby) symmetric with question parsing.
+    2. Strict withdrawal scoping by explicit value, entity, metric, and unrelated hardware noun
+       (zero fallback to unrelated preceding claims; multi-metric docs retract only the named metric;
+       passive 'superseded by <replacement>' strips trailing agent so prior reading still retracts).
+    3. Fresh withdrawal predicates & metric-noun anaphors ('no longer trustworthy', 'entered in error',
+       'Retraction: the <Entity> <metric> above is void').
+    4. Bare determiner negation ('No latency of 14 ms was reported by X') without breaking
+       'with no retries needed' or 'with no power overhead'.
+    """
+    from epistemic_curiosity_nlp.auditor import load_documents_from_paths
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    # 1. Qualifier canonicalization across structured prose AND Markdown bare KV / tables
+    for doc_txt, q_match, q_plain, exp_v in (
+        (
+            "MarlinCore42 reported tail-end latency of 33 ms.",
+            "What is the tail latency of MarlinCore42?",
+            "What is the latency of MarlinCore42?",
+            "33 ms",
+        ),
+        (
+            "MarlinCore42 reported idle-state power of 6 W.",
+            "What is the idle power of MarlinCore42?",
+            "What is the power of MarlinCore42?",
+            "6 W",
+        ),
+        (
+            "MarlinCore42 reported standby-state power of 3 W.",
+            "What is the standby power of MarlinCore42?",
+            "What is the power of MarlinCore42?",
+            "3 W",
+        ),
+    ):
+        ds = [Document("qc", "R", doc_txt, 10)]
+        assert compute_belief_uncertainty_for_claims(q_match, ds).best_candidate == exp_v
+        assert compute_belief_uncertainty_for_claims(q_plain, ds).best_candidate is None
+
+    md_q = tmp_path / "qual.md"
+    md_q.write_text("# MarlinCore42\n\nTail-end latency: 33 ms\nIdle-state power: 6 W\n", encoding="utf-8")
+    md_docs = load_documents_from_paths([md_q])
+    assert compute_belief_uncertainty_for_claims("What is the tail latency of MarlinCore42?", md_docs).best_candidate == "33 ms"
+    assert compute_belief_uncertainty_for_claims("What is the idle power of MarlinCore42?", md_docs).best_candidate == "6 W"
+    assert compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", md_docs).best_candidate is None
+
+    # 2. Strict withdrawal scoping: unrelated metric, unrelated hardware, wrong entity, wrong value MUST NOT retract 14 ms
+    for idx, fp_s in enumerate(
+        (
+            "The temperature reading above was retracted.",
+            "The throughput figure given above is void.",
+            "The power value above should not be used.",
+            "The bandwidth number quoted here must not be cited.",
+            "The 90 ms figure above was withdrawn.",
+            "The TernaryChip9 figure above was withdrawn.",
+        )
+    ):
+        d_fp = Document(f"fp_{idx}", "R", f"Dated 2025-05-01. MarlinCore42 reported latency of 14 ms. {fp_s}", 18)
+        got_fp = compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [d_fp]).best_candidate
+        assert got_fp == "14 ms", f"Withdrawal false positive #{idx} on {fp_s!r}: got={got_fp!r}"
+
+    # Multi-metric doc: retracting throughput retracts ONLY throughput, leaving latency intact!
+    d_multi = Document(
+        "mm",
+        "R",
+        "MarlinCore42 reported throughput of 200 qps. MarlinCore42 reported latency of 14 ms. The throughput figure above is void.",
+        22,
+    )
+    assert compute_belief_uncertainty_for_claims("What is the throughput of MarlinCore42?", [d_multi]).best_candidate is None
+    assert compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [d_multi]).best_candidate == "14 ms"
+
+    # Passive supersession with trailing replacement ('by 15 ms') still retracts prior 14 ms reading!
+    d_by = Document(
+        "by",
+        "R",
+        "MarlinCore42 reported latency of 14 ms. This reading was superseded by the 15 ms run.",
+        16,
+    )
+    assert compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [d_by]).best_candidate is None
+
+    # 3. Fresh withdrawal predicates & metric-noun anaphors MUST abstain
+    for idx, fn_s in enumerate(
+        (
+            "That latency reading is no longer trustworthy.",
+            "The latency reading above is no longer credible.",
+            "The value listed above was entered in error.",
+            "Retraction: the MarlinCore42 latency above is void.",
+        )
+    ):
+        d_fn = Document(f"fn_{idx}", "R", f"MarlinCore42 reported latency of 14 ms. {fn_s}", 18)
+        got_fn = compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [d_fn]).best_candidate
+        assert got_fn is None, f"Withdrawal false negative #{idx} on {fn_s!r}: got={got_fn!r}"
+
+    # 4. Bare determiner negation ('No latency of 14 ms ...') vs benign 'with no ...'
+    for deny_no in (
+        "No latency of 14 ms was reported by MarlinCore42.",
+        "No latency reading of 14 ms was observed for MarlinCore42.",
+        "No reading of 14 ms was recorded for MarlinCore42.",
+    ):
+        assert (
+            compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [Document("dn", "R", deny_no, 12)]).best_candidate
+            is None
+        ), deny_no
+    for keep_no in (
+        "MarlinCore42 reported latency of 14 ms, with no retries needed.",
+        "MarlinCore42 reported latency of 14 ms with no power overhead.",
+    ):
+        assert (
+            compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [Document("kn", "R", keep_no, 12)]).best_candidate
+            == "14 ms"
+        ), keep_no
+
+
+
 
 

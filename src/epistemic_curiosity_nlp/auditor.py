@@ -418,6 +418,23 @@ def _normalize_subject(raw: str) -> str:
     return cleaned.lower()
 
 
+_PRED_QUAL_ALIAS: dict[str, str] = {
+    "avg": "average",
+    "mean": "average",
+    "max": "maximum",
+    "min": "minimum",
+    "sleeping": "sleep",
+    "asleep": "sleep",
+    "tail_end": "tail",
+    "idle_state": "idle",
+    "sleep_state": "sleep",
+    "standby_state": "standby",
+}
+_BASE_METRICS: frozenset[str] = frozenset(
+    {"latency", "throughput", "accuracy", "power", "memory", "bandwidth"}
+)
+
+
 def _normalize_predicate(raw: str) -> str:
     cleaned = raw.strip().lower()
     cleaned = re.sub(r"^(?:a|an|the)\s+", "", cleaned)
@@ -430,7 +447,14 @@ def _normalize_predicate(raw: str) -> str:
         "contain": "contains",
         "use": "uses",
     }
-    return verb_map.get(cleaned, cleaned)
+    cleaned = verb_map.get(cleaned, cleaned)
+    for base in _BASE_METRICS:
+        suffix = f"_{base}"
+        if cleaned.endswith(suffix) and len(cleaned) > len(suffix):
+            qual = cleaned[: -len(suffix)]
+            canon_qual = _PRED_QUAL_ALIAS.get(qual, qual)
+            return f"{canon_qual}_{base}"
+    return cleaned
 
 
 def _format_canonical_float(val: float) -> str:
@@ -1675,6 +1699,17 @@ def _value_clause_is_negated(clause: str) -> bool:
             sub = part
             break
 
+    # 9. Bare determiner negation of a metric/reading subject ("No latency of 14 ms was reported by X",
+    #    "No power reading of 45 W was observed"), guarded against "with no <noun>" modifiers.
+    if re.search(
+        r"(?<!\bwith\s)\bno\s+(?:(?:[a-z0-9._-]+\s+)?(?:latency|throughput|accuracy|power|memory|bandwidth)\s+"
+        r"(?:of\b|reading\b|value\b|figure\b|measurement\b|was\b|is\b|were\b|has\b|exceeded\b)|"
+        r"(?:reading|value|figure|measurement)\s+of\b)",
+        sub,
+        re.IGNORECASE,
+    ):
+        return True
+
     return bool(_NEGATION_RE.search(sub)) and not bool(_NON_LINK_NEG_GUARD_RE.search(sub))
 
 
@@ -2299,33 +2334,61 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         s_idx: int,
         allow_preceding_demo: bool,
         only_prior_or_same: bool = False,
+        strip_by_agent: bool = False,
     ) -> list[int]:
-        seg_ents = {_normalize_subject(e) for e in _extract_entities_clean(seg_text)}
-        seg_vals = set(_extract_non_date_measurements(seg_text, allow_bare_years=False))
-        matched: list[int] = []
+        scan_text = (
+            re.sub(r"\s+\bby\b.*$", "", seg_text, flags=re.IGNORECASE).strip()
+            if strip_by_agent
+            else seg_text
+        )
+        seg_ents = {_normalize_subject(e) for e in _extract_entities_clean(scan_text)}
+        seg_vals = set(_extract_non_date_measurements(scan_text, allow_bare_years=False))
+        seg_mets = {m.group(1).lower() for m in _KNOWN_ATTR_RE.finditer(scan_text)}
+
+        def _pred_ok(pred: str) -> bool:
+            if not seg_mets:
+                return True
+            return pred in seg_mets or any(pred.endswith(f"_{m}") for m in seg_mets)
+
+        # Strict scoping (v0.14.0): When a status sentence explicitly names a measurement value
+        # or entity (e.g. "The 90 ms figure above was withdrawn" or "TernaryChip9's figure above..."),
+        # restrict strictly to claims matching that value/entity (and metric if named) and NEVER
+        # fall back to an unrelated preceding claim if zero claims match!
         if seg_vals:
-            for i, (cs_idx, c) in enumerate(extracted):
-                if only_prior_or_same and cs_idx > s_idx:
-                    continue
-                if _normalize_value(c.value) in seg_vals and (
-                    not seg_ents or _normalize_subject(c.subject) in seg_ents
-                ):
-                    matched.append(i)
-            if matched:
-                return matched
+            return [
+                i
+                for i, (cs_idx, c) in enumerate(extracted)
+                if (not only_prior_or_same or cs_idx <= s_idx)
+                and _normalize_value(c.value) in seg_vals
+                and (not seg_ents or _normalize_subject(c.subject) in seg_ents)
+                and _pred_ok(c.predicate)
+            ]
         if seg_ents:
-            for i, (cs_idx, c) in enumerate(extracted):
-                if only_prior_or_same and cs_idx > s_idx:
-                    continue
-                if _normalize_subject(c.subject) in seg_ents:
-                    matched.append(i)
-            if matched:
-                return matched
-        in_seg = _claims_in_seg(s_idx)
+            return [
+                i
+                for i, (cs_idx, c) in enumerate(extracted)
+                if (not only_prior_or_same or cs_idx <= s_idx)
+                and _normalize_subject(c.subject) in seg_ents
+                and _pred_ok(c.predicate)
+            ]
+        in_seg = [i for i in _claims_in_seg(s_idx) if _pred_ok(extracted[i][1].predicate)]
         if in_seg:
             return in_seg
         if allow_preceding_demo:
-            return _preceding_claim_idxs(s_idx)
+            prec = [i for i in _preceding_claim_idxs(s_idx) if _pred_ok(extracted[i][1].predicate)]
+            if prec or not seg_mets:
+                return prec
+            # Multi-metric doc: if an earlier prior segment matches the explicitly named metric,
+            # target the most recent prior segment with that metric; if NONE exists, return [].
+            prior_m = [
+                i
+                for i, (cs_idx, c) in enumerate(extracted)
+                if cs_idx <= s_idx and _pred_ok(c.predicate)
+            ]
+            if not prior_m:
+                return []
+            last_m_seg = extracted[prior_m[-1]][0]
+            return [i for i in prior_m if extracted[i][0] == last_m_seg]
         return []
 
     for seg_idx, raw_seg in enumerate(raw_segments):
@@ -2373,9 +2436,12 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             else False
         )
 
-        # Round-10 D5 / Round-11 E7 (L6): Positive invalidation phrases containing "no"/"not" as part of
-        # the invalidation predicate itself ("no longer valid", "should/must not be used/trusted/relied on/cited",
-        # "do not use/trust/rely on/cite") — evaluated guarded strictly against conditionals!
+        # Round-10 D5 / Round-11 E7 / v0.14.0: Positive invalidation phrases containing "no"/"not" as part of
+        # the invalidation predicate itself ("no longer valid/trustworthy", "should/must not be used/trusted/relied on/cited",
+        # "do not use/trust/rely on/cite") — evaluated guarded strictly against conditionals and scoped by metric/value!
+        _anaph_nouns = (
+            rf"(?:{_DEPRECATION_OBJECT_NOUNS}|latency|throughput|accuracy|power|memory|bandwidth)"
+        )
         if (
             not is_cond_only
             and len(seg) < 4000
@@ -2383,19 +2449,20 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 (
                     "no longer" in seg_low
                     and re.search(
-                        rf"\b(?:this|that|the\s+(?:above|present|current|quoted|given|preceding))\s+(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}\s+"
-                        r"(?:is|are|was|were)\s+no\s+longer\s+(?:valid|accurate|current|correct|active|reliable|usable)\b",
+                        rf"\b(?:(?:this|that|the\s+(?:above|present|current|quoted|given|preceding|listed|reported|stated))\s+(?:[a-z0-9]+\s+){{0,3}}?{_anaph_nouns}|"
+                        rf"the\s+(?:[a-z0-9]+\s+){{0,3}}?{_anaph_nouns}\s+(?:above|here|quoted|given|shown|listed|reported|stated))\s+"
+                        r"(?:is|are|was|were)\s+no\s+longer\s+(?:valid|accurate|current|correct|active|reliable|usable|trustworthy|credible|dependable|sound)\b",
                         seg_low,
                     )
                 )
                 or (
                     "not" in seg_low
                     and re.search(
-                        rf"\b(?:this|that|the\s+(?:[a-z0-9]+\s+){{0,3}}?){_DEPRECATION_OBJECT_NOUNS}"
+                        rf"\b(?:this|that|the\s+(?:[a-z0-9]+\s+){{0,3}}?){_anaph_nouns}"
                         r"(?:\s+(?:above|here|quoted|given|shown|listed|reported|stated)){0,2}\s+"
                         r"(?:should|must|ought)\s+not\s+(?:to\s+)?be\s+(?:used|trusted|relied\s+(?:on|upon)|cited|kept|treated\s+as\s+valid)\b|"
                         rf"\b(?:do\s+not|don't)\s+(?:use|trust|rely\s+(?:on|upon)|cite)\s+"
-                        rf"(?:this|that|the)\s+(?:[a-z0-9]+\s+){{0,3}}?{_DEPRECATION_OBJECT_NOUNS}\b",
+                        rf"(?:this|that|the)\s+(?:[a-z0-9]+\s+){{0,3}}?{_anaph_nouns}\b",
                         seg_low,
                     )
                 )
@@ -2414,10 +2481,10 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
 
         # 2. Self-deprecation / retraction / correction / external supersession of THIS page/reading (B1 / C6 / D5 / E7)
         if not status_neg_or_cond:
-            # Round-9 C6 / Round-10 D5 / Round-11 E7 (L6): Mechanism-based anaphoric withdrawal detector!
+            # Round-9 C6 / Round-10 D5 / Round-11 E7 / v0.14.0: Mechanism-based anaphoric withdrawal detector!
             # Any non-negated, non-conditional segment in the same document combining:
             #   (a) an anaphoric measurement target (this/that/the above/here/quoted/given/preceding +
-            #       measurement noun, OR matching entity/metric + measurement noun — rejecting unrelated
+            #       measurement or metric noun, OR matching entity + measurement noun — rejecting unrelated
             #       hardware nouns, mismatched years, and plural prior-series 'earlier/original/old readings'),
             #   (b) a withdrawal/invalidation predicate (active/imperative/passive/copular/verdict).
             _seg_has_unrel_hw = bool(
@@ -2440,10 +2507,10 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             _is_anaphoric_target = bool(
                 re.search(
                     rf"\b(?:this|that|the\s+(?:above|present|current|quoted|given|preceding|listed|reported|stated))\s+"
-                    rf"(?:[a-z0-9]+\s+){{0,3}}?{_DEPRECATION_OBJECT_NOUNS}\b|"
-                    rf"\bthe\s+(?:[a-z0-9]+\s+){{0,4}}?{_DEPRECATION_OBJECT_NOUNS}\s+"
+                    rf"(?:[a-z0-9]+\s+){{0,3}}?{_anaph_nouns}\b|"
+                    rf"\bthe\s+(?:[a-z0-9]+\s+){{0,4}}?{_anaph_nouns}\s+"
                     r"(?:above|here|quoted\s+here|given\s+above|shown\s+above|listed\s+above|stated\s+above)\b|"
-                    rf"\b(?:this|that)\s+[a-z0-9]+\s+(?:[a-z0-9]+\s+)?{_DEPRECATION_OBJECT_NOUNS}\b",
+                    rf"\b(?:this|that)\s+[a-z0-9]+\s+(?:[a-z0-9]+\s+)?{_anaph_nouns}\b",
                     seg_low,
                 )
             ) or (
@@ -2458,6 +2525,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     r"scrub(?:bed|s)?|expung(?:ed|es|e)|struck|stricken|strike|pulled|cancel(?:led|ed|s)?|"
                     r"disregard(?:ed|s|ing)?|ignor(?:ed|es|e|ing)|discard(?:ed|s|ing)?|reject(?:ed|s)?|"
                     r"(?:was|were|been)\s+(?:[a-z]+\s+){0,2}?(?:dropped|removed|deleted)|"
+                    r"in\s+error|by\s+mistake|mistakenly|erroneously|miscalculated|misreported|mis-?keyed|"
                     r"unreliable|unusable|obsolete|erroneous|inaccurate|incorrect|wrong|invalid)\b",
                     seg_low,
                 )
@@ -2483,10 +2551,10 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     and (_is_singular_prior_anaphoric_pull or (_is_anaphoric_target and _has_withdrawal_pred))
                 )
             ):
-                # Guard: if segment cites a SPECIFIC measurement value different from a prior claim,
-                # _matching_claim_idxs scopes deprecation strictly to claims matching that value!
+                # Guard: if segment cites a SPECIFIC measurement value/metric/entity different from a prior claim,
+                # _matching_claim_idxs scopes deprecation strictly to matching claims without fallback!
                 targets = _matching_claim_idxs(
-                    seg, seg_idx, allow_preceding_demo=True, only_prior_or_same=True
+                    seg, seg_idx, allow_preceding_demo=True, only_prior_or_same=True, strip_by_agent=True
                 )
                 dep_idxs.update(targets)
                 continue
@@ -2571,10 +2639,22 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 and (bool(_extract_entities_clean(dep_subj_clean)) or dep_has_meas)
             )
 
-            if is_demo_dep or is_active_retract or is_ext_supersedes_this:
-                targets = _matching_claim_idxs(
-                    seg, seg_idx, allow_preceding_demo=True, only_prior_or_same=True
-                )
+            if (
+                (is_demo_dep or is_active_retract or is_ext_supersedes_this)
+                and not _seg_has_unrel_hw
+                and not _seg_mismatched_yr
+                and not _seg_plural_prior
+            ):
+                if is_ext_supersedes_this and not is_demo_dep and not is_active_retract:
+                    ext_m = _SUPERSEDES_THIS_RE.search(seg)
+                    ext_scope = seg[ext_m.start() :] if ext_m is not None else seg
+                    targets = _matching_claim_idxs(
+                        ext_scope, seg_idx, allow_preceding_demo=True, only_prior_or_same=True
+                    )
+                else:
+                    targets = _matching_claim_idxs(
+                        seg, seg_idx, allow_preceding_demo=True, only_prior_or_same=True, strip_by_agent=True
+                    )
                 dep_idxs.update(targets)
                 continue
             if is_explicit_passive_dep:

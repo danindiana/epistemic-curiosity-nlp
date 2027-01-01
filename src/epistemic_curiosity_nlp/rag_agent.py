@@ -390,6 +390,11 @@ def _norm_pred(pred: str) -> str:
     p = re.sub(r"[\s-]+", "_", pred.strip().lower())
     if p in {"release_year", "launch_year", "deployment_year", "published_year", "year"}:
         return "year"
+    for base in ("latency", "throughput", "accuracy", "power", "memory", "bandwidth"):
+        suffix = f"_{base}"
+        if p.endswith(suffix) and len(p) > len(suffix):
+            qual = p[: -len(suffix)]
+            return f"{_QUALIFIER_CANON.get(qual, qual)}_{base}"
     return p
 
 
