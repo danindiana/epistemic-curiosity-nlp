@@ -1,21 +1,22 @@
 {
-  "protocol_version": "v0.10.0",
-  "started_utc": "2027-01-01T19:15:34.833192+00:00",
-  "finished_utc": "2027-01-01T19:18:20.156555+00:00",
+  "protocol_version": "v0.11.0",
+  "started_utc": "2027-01-01T20:08:33.982937+00:00",
+  "finished_utc": "2027-01-01T20:11:30.576849+00:00",
   "git": {
-    "git_sha": "98ddfb99b4f349f0160a2ddb6b8d6899da04fdbd",
+    "git_sha": "2f0a6da1dbf50d1b3263c7cd50d2fbb25a3b0874",
     "git_dirty": false
   },
   "preregistration_file": "preregistration.json",
-  "preregistration_sha256": "871ca75ba56b4fdf7b88d3ce43ba5667e4483bfbe7025fce1ab7ae0ae9f85ab1",
+  "preregistration_sha256": "24dc712a8cd112fe4c7d2d584f9e0552635c383632c99e22ad2794ccc1c5b348",
   "heldout_run_log": "results/heldout_run.log",
-  "heldout_run_log_sha256": "b565ef04bd6fa11f76bc3a1225151240589b461b48f9e785677554c6312423ff",
+  "heldout_run_log_sha256": "f4002951266c85fac8f0be50be6101f4ca8c240273efa118096e7be5b966ac1f",
   "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
   "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
   "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
   "external_sealed_r7_sha256": "bcc01e30d4aed7db68f40b3e1f76867d01fbba837ed67a6799365c95815c9e11",
   "external_sealed_r8_sha256": "0b55d8c116753d5feb99d34ed97a14ea211398d54388c95fa2e6b033b8780d6d",
   "external_sealed_r9_sha256": "2054fcb67af6c80b55b613f558a0faef39748f3c756f4a169f223a5e193aba6c",
+  "external_sealed_r10_sha256": "978ee94f2bdfff9185685a683e7eada9f3bb6a6c97f8cabd5acebf49a56a6a3c",
   "seeds_per_split": 30,
   "queries_per_seed": 4,
   "methods": [
@@ -48,7 +49,7 @@
     350,
     1200
   ],
-  "elapsed_s": 163.45,
+  "elapsed_s": 174.71,
   "splits": {
     "dev": {
       "archive_file": "runs_dev.jsonl.gz",
@@ -57,7 +58,7 @@
       "sha256_jsonl": "fa9f7f71e0fd185f620154e6480a595001faf0675817238ca02913e7d7aeee53",
       "episodes": 7200,
       "seed_offset": 0,
-      "elapsed_s": 12.77
+      "elapsed_s": 13.11
     },
     "heldout": {
       "archive_file": "runs_heldout.jsonl.gz",
@@ -66,7 +67,7 @@
       "sha256_jsonl": "e4704819f9bc3ceb07961a4d9af8a09de41c0db09d0606cb383a980fce164974",
       "episodes": 7200,
       "seed_offset": 1000,
-      "elapsed_s": 12.34
+      "elapsed_s": 15.34
     },
     "heldout2": {
       "archive_file": "runs_heldout2.jsonl.gz",
@@ -75,7 +76,7 @@
       "sha256_jsonl": "2f8517473af16dd78c7afa7494c5a3c8cf8405c952bbe590c17bd27f75a4d15b",
       "episodes": 7200,
       "seed_offset": 2000,
-      "elapsed_s": 12.33
+      "elapsed_s": 14.38
     }
   }
 }

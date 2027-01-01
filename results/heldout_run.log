@@ -1,5 +1,5 @@
-=== V0.10.0 BENCHMARK COMPLETE in 163.4s (2027-01-01T19:15:34.833192+00:00 -> 2027-01-01T19:18:20.156555+00:00) ===
-  Git SHA: 98ddfb99b4f349f0160a2ddb6b8d6899da04fdbd (dirty=False) | Prereg SHA-256: 871ca75ba56b4fdf7b88d3ce43ba5667e4483bfbe7025fce1ab7ae0ae9f85ab1
+=== V0.11.0 BENCHMARK COMPLETE in 174.7s (2027-01-01T20:08:33.982937+00:00 -> 2027-01-01T20:11:30.576849+00:00) ===
+  Git SHA: 2f0a6da1dbf50d1b3263c7cd50d2fbb25a3b0874 (dirty=False) | Prereg SHA-256: 24dc712a8cd112fe4c7d2d584f9e0552635c383632c99e22ad2794ccc1c5b348
   Total primary RAG episodes: 21600 (dev + heldout + heldout2, + 3 matched-budget sweeps)
 
 ================ DEV SPLIT (B=1200, 5-Regime Macro) ================
