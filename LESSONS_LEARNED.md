@@ -1,45 +1,45 @@
-# Lessons Learned Across 46,445 Benchmark Trials & 15 Adversarial Audit Rounds
+# Lessons Learned Across 46,445 Benchmark Trials & 16 Adversarial Audit Rounds
 
-This document synthesizes what we empirically learned across **two repositories** and **fifteen adversarial audit rounds** (8 rounds on the RL curiosity lab + 7 rounds on `epistemic-curiosity-nlp` through `v0.7.0`):
+This document synthesizes what we empirically learned across **two repositories** and **sixteen adversarial audit rounds** (8 rounds on the RL curiosity lab + 8 rounds on `epistemic-curiosity-nlp` through `v0.8.0`):
 
 - **RL / Tabular + Neural Testbed (`artificial-curiosity`):** `2,165` trials across Noisy TV, Delayed Reward, Sparse Chain, and Contextual Bandit environments.
-- **Document / Multi-Hop NLP Testbed (`epistemic-curiosity-nlp` `v0.7.0`):** `43,200` RAG episodes (`21,600` primary across Dev / Held-Out / Held-Out 2 + `21,600` matched-budget sweep episodes) and `1,080` Active Corpus Explorer trials, generated from a clean pre-registered Commit 2 (`git_dirty=False`) with `5/5` SymPy proofs and `74/74` PyTest checks.
+- **Document / Multi-Hop NLP Testbed (`epistemic-curiosity-nlp` `v0.8.0`):** `43,200` RAG episodes (`21,600` primary across Dev / Held-Out / Held-Out 2 with strictly disjoint question wording families + `21,600` matched-budget sweep episodes) and `1,080` Active Corpus Explorer trials, generated from a clean pre-registered Commit 2 (`38da0fa`, `git_dirty=False`, zero amends) with `5/5` SymPy proofs and `85/85` PyTest checks.
 
 ---
 
-## 1. Core Scientific Findings That Survived Six External Adversarial Audits
+## 1. Core Empirical Findings Backed by Ablations
 
-### Finding A: The Noisy-TV Failure Mode Transfers from RL to NLP — and Online Fisher-Rao + $C(q)$ Defeats It
-- **In NLP (`boilerplate_noisy_tv`, 45% budget):** Naive `tfidf_novelty` locks onto high-IDF random hex/ticket IDs in boilerplate chatter (`48.0%–50.8%` noise, `10.83–11.43` unique claims).
-- **What works:** Online variance inflation + repulsion from already-read noisy embeddings in **`c_q_active`** cuts boilerplate reads to **`18.4%` (Dev), `18.3%` (Held-Out), and `18.5%` (Held-Out 2)** (`17.60–17.90` unique claims, all $p_{\text{holm}} \le 6.81 \times 10^{-6}$).
-- **Correct-only contradiction resolution (`W5`):** At 45% budget, `c_q_active` achieves **`0.93 / 0.17`** (Held-Out) and **`1.03 / 0.03`** (Held-Out 2) correct/wrong resolutions per instance — beating all 5 baselines significantly on Held-Out ($p_{\text{holm}} \le 0.0472$), while beating `sequential`, `random`, and `shortest_first` on Held-Out 2 ($p_{\text{holm}} \le 0.0086$) and remaining non-significantly ahead of `tfidf_novelty`/`longest_first` ($p_{\text{holm}} = 0.28 / 0.21$).
+### Finding A: The Noisy-TV Failure Mode Transfers from RL to NLP — Online Repulsion & Contradiction-Seeking Drive `c_q_active`
+- **In NLP (`boilerplate_noisy_tv`, 45% budget):** Naive `tfidf_novelty` locks onto high-IDF random hex/ticket IDs in boilerplate chatter (`48.4%–50.5%` noise, `10.87–11.33` unique claims).
+- **What actually works (verified by Round-7 component ablations):**
+  - **Online repulsion** from already-read noisy embeddings in `c_q_active` cuts boilerplate reads from `~26.8%` (without repulsion) to **`18.5%` (Dev), `18.3%` (Held-Out), and `18.4%` (Held-Out 2)** (`17.70–17.90` unique claims, all $p_{\text{holm}} \le 6.41 \times 10^{-6}$).
+  - **The contradiction-seeking term** drives Held-Out resolutions (dropping from `0.93` to `0.50` when removed in Round-7 ablation). In `v0.8.0`, `c_q_active` achieves **`0.97 / 0.10`** (Held-Out) and **`1.20 / 0.07`** (Held-Out 2) correct/wrong resolutions per instance — significantly beating `tfidf_novelty`, `sequential`, `random`, and `shortest_first` on Held-Out ($p_{\text{holm}} \le 0.0013$; vs. `longest_first` $p_{\text{holm}} = 0.0606$) and beating `sequential`, `random`, and `shortest_first` on Held-Out 2 ($p_{\text{holm}} = 0.0012$; vs. `tfidf_novelty` $p_{\text{holm}} = 0.0534$, `longest_first` $p_{\text{holm}} = 0.2513$).
+  - **What does NOT drive the gain:** Online variance inflation has negligible effect on `c_q_active` (`18.2%` vs. `18.3%` boilerplate read when removed).
 
-### Finding B: The Dev-Tuned Dirichlet Epistemic Uncertainty (EU) Gate Drives Most of the Calibrated-Accuracy Gain
-- Swapping EU for total entropy $H$ on **identical** trajectories (`v0.7.0`, Table 2, using the single canonical `is_record_unanswerable` key including `lexical_decoy_trap` ties) yields consistent positive seed-cluster gains across **all four** top 2-doc/step policies on both Held-Out and Held-Out 2:
-  - `fisher_rao_retrieval_rag`: **`+8.50 pp`** (`[+7.17, +9.67]`, HO) / **`+8.17 pp`** (`[+7.00, +9.17]`, HO2), catching `60` unanswerable + `1` decoy wrong answers while $H$ wins `10` (`6` boilerplate + `4` decoy).
-  - `committee_plus_sheaf`: **`+8.50 pp`** (`[+7.33, +9.67]`, HO) / **`+8.50 pp`** (`[+6.67, +10.17]`, HO2).
-  - `entropy_only_rag`: **`+8.33 pp`** (`[+7.17, +9.50]`, HO) / **`+8.17 pp`** (`[+7.00, +9.17]`, HO2).
-  - `logtoku_dirichlet_rag`: **`+8.33 pp`** (`[+7.17, +9.50]`, HO) / **`+8.17 pp`** (`[+7.00, +9.33]`, HO2).
-- **Honest two-way CI & attribution:** Because EU wins concentrate on `unanswerable_boundary` (`60–67` episodes) while $H$ wins `10–20` episodes on `boilerplate_noisy_tv` + `lexical_decoy_trap`, conservative two-way (seed × template-slot) 95% CIs straddle zero slightly (`[-0.00, +18.50]` HO / `[-1.31, +18.50]` HO2 for `fisher_rao`). Using the exact same canonical scorer, plain cosine `entropy_only_rag` + EU gate reaches **`83.2% / 79.2%`** vs. `fisher_rao_retrieval_rag` **`83.7% / 79.7%`** (`+0.5 pp` from Fisher-Rao retrieval). Pre-registered `fisher_rao` vs. `logtoku` and `committee_plus_sheaf` reach significance on Held-Out 2 ($p_{\text{holm}} = 0.0400$) and trend ahead on Held-Out ($p_{\text{holm}} = 0.0656$), with `fisher_rao` attaining the lowest `AURC` (`0.221 / 0.244`) and fewest wrong answers (`53 / 61`) among accurate policies.
+### Finding B: Explicit Structural Abstention & Root Link Verification — Not a Tuned EU Threshold Alone — Drive Multi-Hop Accuracy
+- Round-7 ablations (`F6`) showed that the apparent `+8.5 pp` EU advantage in `v0.7.0` came almost entirely from a single missing rule (`entropy_only_rag` guessing from unlinked systems on `unanswerable_boundary`).
+- In **`v0.8.0`**, enforcing explicit structural abstention uniformly across all 12 policies (no linked candidate, open unresolved $H^1$ conflict, or contested link tie) plus prioritizing root link verification (`link_verify:{root}`) produced a large jump across all top policies even on strictly disjoint question wordings:
+  - `fisher_rao_retrieval_rag`: `83.7% / 79.7%` → **`90.2%` HO / `87.2%` HO2** (`wrongAll`: `53 / 61` → **`30 / 33`**; 5-step ties: `46.7% / 18.8%` → **`92.0%` HO / `86.1%` HO2**; corroborated chains: `55.0% / 46.6%` → **`73.8%` HO / `64.8%` HO2**).
+  - `entropy_only_rag`: `74.8% / 71.0%` → **`90.2%` HO / `86.8%` HO2**.
+- **Trajectory-matched gate equivalence (Table 2):** On identical trajectories with explicit structural abstention enabled, Dev-tuned EU and Dev-tuned total entropy $H$ achieve **identical accuracy (`0.00 pp`)** across all 5 policies on both Held-Out and Held-Out 2, and the pure threshold-free **Rule-Only** baseline achieves `88.8%` HO / `85.5%` HO2 (`fisher_rao`). Dirichlet EU's empirical contribution here is **continuous selective-prediction risk-coverage ranking** (`AURC 0.151 / 0.192` for `fisher_rao` vs. `0.162 / 0.238` for `entropy_only_rag`), not a large accuracy gap over $H$.
+- **Inert Fisher–Rao variance updates in single-episode RAG:** Round-7 ablation proved that removing `record_access` changes `0/1,200` RAG episodes because already-read documents are excluded from subsequent searches, and replacing the Fisher–Rao kernel with cosine leaves accuracy essentially unchanged (`90.2%` vs. `90.2%` HO; `87.2%` vs. `86.8%` HO2; `fisher_rao` vs. `logtoku` $+0.67\text{ pp}$ $p_{\text{holm}}=0.3125$ HO, $+0.50\text{ pp}$ $p_{\text{holm}}=0.75$ HO2).
 
-### Finding C: Cost-Normalized $C(q)$ Edges Out 2-Doc/Step Policies at Tight Budgets ($B=180$); 2-Doc/Step Wins at $B \ge 260$
-- At **$B = 180$ tokens**, 1-doc/step `c_q_no_cost` (**`54.2%`** @ `149` tok) leads all 12 policies, while 2-doc/step policies dominate from $B = 260$ upward (`fisher_rao` `67.5% → 78.5% → 83.7%`).
-- **Honest nulls:** `c_q_hybrid_curiosity` vs. `c_q_no_cost` (`-1.00 pp` HO $p_{\text{holm}}=0.792$; `-0.17 pp` HO2 $p_{\text{holm}}=1.0$) and `committee_plus_sheaf` vs. `committee_disagreement_rag` (`+0.33 pp` HO $p_{\text{holm}}=0.792$; `+0.00 pp` HO2 $p_{\text{holm}}=1.0$).
+### Finding C: Budget Crossover & Honest Nulls
+- At **$B = 180$ tokens**, 1-doc/step policies (`gehc_nlp_belief_shift` **`58.3%`** @ `145` tok, `c_q_no_cost` `56.3%` @ `147` tok, `c_q_hybrid_curiosity` `55.5%` @ `148` tok) beat all 2-doc/step policies (`50.3%–51.2%` @ `160` tok), while 2-doc/step policies dominate from $B \ge 260$ upward.
+- **Honest nulls:** `c_q_hybrid_curiosity` vs. `c_q_no_cost` (`-0.67 pp` HO $p_{\text{holm}}=0.6594$; `+0.50 pp` HO2 $p_{\text{holm}}=0.7954$), and `committee_plus_sheaf` trails `committee_disagreement_rag` (`-1.50 pp` HO $p_{\text{holm}}=0.0430$; `-2.00 pp` HO2 $p_{\text{holm}}=0.0225$).
 
 ---
 
-## 2. Methodological Lessons Across Six External Audit Rounds
+## 2. Methodological Lessons Across Seven External Audit Rounds
 
-### Lesson 1: Never Attach Claim-Level Epistemic Evidence at the Document Level (`Round 6 Y1, Y2, Y5`)
-Round 6 revealed a unified root cause behind the worst regressions in `v0.6.0`:
-- **Whole-document deprecation (`Y1`):** Checking whether passive `"superseded"` appeared *anywhere* in a document caused a new resolver saying `"The earlier figures have been superseded"` to deprecate *itself* (`0.0% / 0.0%`). Scoping deprecation to self-referential clauses (`"This/That/It was later superseded/retracted"`) and removing `"retracted"` from authority cues restored both directions (`69.2% / 64.2%`).
-- **Whole-document deduplication (`Y2`):** Collapsing documents by shingle similarity *before* grouping claims deleted real contradictions on shared-template reports and made results depend on `doc_id` ordering. Running order-independent connected-component clustering strictly *within* identical normalized claims preserves every conflict while still blocking verbatim and wrapped copies.
-- **Whole-sentence negation & single-doc veto (`Y5`):** Scoping negation strictly before the target entity (`neg_scope`: `0.0% → 98.3% / 99.2%`) and voting over independent sources instead of letting one scoped exception veto all positive evidence prevented silent recall collapse.
+### Lesson 1: Make Epistemic Status, Link Direction, and Bounds Local Relations — Never Document-Wide Flags (`Round 6–7`)
+- **Claim-scoped status (`A1`):** Any document-wide flag (`doc_is_deprecated`, `doc_has_supersession`, `doc_is_copy_echo`, `text_has_auth_header`) inevitably leaks onto unrelated claims or breaks on ordinary sentences (`"This rack was previously withdrawn"`, `"This value has not been retracted"`). Two-pass relation attachment scoped to matching entity/value/prior-segment claims with negation/conditional guards closes this class of bug cleanly.
+- **Directed links (`A3`):** Undirected links cannot represent shared components without walking backwards to sibling users (`3.3% / 6.7%` with 2+ sharers, `50/90` wrong when component values are missing). Using English prepositional/voice grammar to direct `user -> component` links fixes multi-user graphs at arbitrary hop depth without brittle verb lists.
+- **Local modifiers (`A10`):** Global clause regexes for `"over"` / `"under"` / `"at least"` drop valid readings like `"12 ms over 3 runs"` or `"12 ms, under 400 W load"`; attaching bound/expectation guards locally to the prefix immediately preceding the candidate measurement separates true readings from bounds cleanly.
 
-### Lesson 2: One Canonical Ground-Truth Definition & Full-Table Automated Verification (`Round 6 Y4, Y12`)
-- Adding `gold_answer = None` ties in `lexical_decoy_trap` while leaving `regime == "unanswerable_boundary"` in `thresholds.py` and `analysis.py` silently corrupted threshold tuning and Table 2's regime attribution. Storing `is_unanswerable` directly on every `EpisodeResult` and sharing `is_record_unanswerable(r)` everywhere enforces exact parity (`evaluate_posthoc_gate == mean(calibrated_correct)`).
-- Partial README verifiers give false comfort: [`experiments/verify_readme_tables.py`](experiments/verify_readme_tables.py) now fails on any missing JSON and checks **every numeric cell** across Tables 1, 2, 3, and 4.
+### Lesson 2: Hold Out Question Wording and Verify Tables by Exact Regeneration (`Round 7 A2, A6`)
+- Sharing five question templates across Dev, Held-Out, and Held-Out 2 masked a brittle question parser until Round-7 paraphrased probes doubled wrong answers. Making all 6 question roles strictly disjoint across all 3 splits (`dd82016`) turns question generalization into a first-class measured invariant.
+- Substring table verifiers (`expected not in row`) fail silently whenever duplicate numbers appear in a row (`289/884` falsified cells missed in `v0.7.0`). Generating every table deterministically from `results/*.json` into `<!-- AUTO:TABLE_*:START/END -->` blocks and verifying exact byte equality closes the gap completely.
 
-### Lesson 3: Treat Tooling, Sandbox Boundaries, and Real-World Prose as First-Class Audit Surfaces (`Round 6 Y6–Y13`)
-- Security boundaries must cover **every** path argument (`results_path` included) and resolve every expanded file against `ECNLP_ALLOWED_ROOTS` so symlinks cannot escape.
-- Real-world documents contain unknown metrics, mixed SI units (`Mb/s ≠ MB/s`), root/middle own-values, ranges/bounds/tolerances, hard-wrapped lines, long Markdown lists, tables, malformed JSON, and future review dates. Hardening each structurally — and removing the planted `is_body_reinforced` cue from both code and generator — makes the entire system trustworthy outside synthetic templates.
+### Lesson 3: Separate Theoretical Identities from Empirical Causal Attribution (`Round 7 A7, A11, A12`)
+- Proving a mathematical identity symbolically (e.g., $\lambda_{\min} > 0$ on a twisted 3-cycle sheaf, or Fisher–Rao inverse-variance monotonicity) does **not** prove that term caused an empirical benchmark gain. Every causal claim requires a component-removal ablation (`record_access` removal, repulsion removal, rule-only vs. EU gate, 2-value pairwise fiber vs. 3-cycle $H^1$ obstruction), and scaling to real workloads requires exact $O(K^2)$ class-reduced computation rather than $O(N^3)$ dense matrices.

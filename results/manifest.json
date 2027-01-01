@@ -1,16 +1,17 @@
 {
-  "protocol_version": "v0.7.0",
-  "started_utc": "2027-01-01T06:19:27.880203+00:00",
-  "finished_utc": "2027-01-01T06:22:05.493131+00:00",
+  "protocol_version": "v0.8.0",
+  "started_utc": "2027-01-01T07:10:55.255401+00:00",
+  "finished_utc": "2027-01-01T07:13:41.120342+00:00",
   "git": {
-    "git_sha": "1232958521243d636a8da6c64e387fd958f0ad26",
+    "git_sha": "38da0fab62c055e53ffc4c7b22f6c6549b974537",
     "git_dirty": false
   },
   "preregistration_file": "preregistration.json",
-  "preregistration_sha256": "addd8b91a92a0bccea83ce23fb9a42a3e13484dbdd15da7df57261dc382a1528",
+  "preregistration_sha256": "c9947f3e072aa1ee82e6d9e964de9fe66d84168e0397dfef1a1e414ee23f9655",
   "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
   "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
   "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
+  "external_sealed_r7_sha256": "bcc01e30d4aed7db68f40b3e1f76867d01fbba837ed67a6799365c95815c9e11",
   "seeds_per_split": 30,
   "queries_per_seed": 4,
   "methods": [
@@ -43,34 +44,34 @@
     350,
     1200
   ],
-  "elapsed_s": 155.76,
+  "elapsed_s": 164.02,
   "splits": {
     "dev": {
       "archive_file": "runs_dev.jsonl.gz",
-      "archive_bytes": 289799,
-      "sha256_gz": "934e98009d12b900ad898ebdcf3aa9a022f331591c1172ec4c6e5dd88c446ec7",
-      "sha256_jsonl": "8012aeb2dafb71f976dff3dc7f328bb7d08bfcde9920c987d92ac08aebe4eac9",
+      "archive_bytes": 233505,
+      "sha256_gz": "e52028bdc94b30fb4a2b039f510c7dca21459f9f1b393208d95a6c98004eb3d7",
+      "sha256_jsonl": "d33ac6fd7dd27f015a66598cb8ce0f5af20b9128b629dc914755addd712f92cf",
       "episodes": 7200,
       "seed_offset": 0,
-      "elapsed_s": 12.08
+      "elapsed_s": 16.3
     },
     "heldout": {
       "archive_file": "runs_heldout.jsonl.gz",
-      "archive_bytes": 292468,
-      "sha256_gz": "faeb5e24b042136249386a5e620a6b51d6294c27e310abde7cea58c06eab7ce1",
-      "sha256_jsonl": "f6e0457cbbe53d1e5f79991b8a518c69ca12624fdbaaa0efc0715a0b1ae6610c",
+      "archive_bytes": 234952,
+      "sha256_gz": "c3a447e5994ddf044cc16cc9938abdb59841b4d96201d22eaf79db1a88c8695e",
+      "sha256_jsonl": "724464689f29d0ff421e2d2798f0a3e065524419b16b07c0b3caa536f28714ab",
       "episodes": 7200,
       "seed_offset": 1000,
-      "elapsed_s": 11.68
+      "elapsed_s": 15.7
     },
     "heldout2": {
       "archive_file": "runs_heldout2.jsonl.gz",
-      "archive_bytes": 289202,
-      "sha256_gz": "327027d6f0799b1405418aee16b7e9a670402da33537aa58dbfbc07f09239971",
-      "sha256_jsonl": "9bce6e620ceaf41234a5a3852939016accc37d3cba7288406f5938d9af70158c",
+      "archive_bytes": 235417,
+      "sha256_gz": "fc14abf898c0288838e4b48f3e88e793069e7dc6e90ad78295d9d30edfa2e089",
+      "sha256_jsonl": "666a0e23b53f98b1d5fb6317c9dbecc5b03dd81d0aa5689109ba64b1e1522690",
       "episodes": 7200,
       "seed_offset": 2000,
-      "elapsed_s": 11.48
+      "elapsed_s": 15.79
     }
   }
 }
