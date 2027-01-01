@@ -1,12 +1,12 @@
 {
   "git": {
-    "git_sha": "3c8cc46cf66369499fc7800dde4cec736140caee",
+    "git_sha": "98ddfb99b4f349f0160a2ddb6b8d6899da04fdbd",
     "git_dirty": false
   },
-  "preregistration_sha256": "3493faf2851a0ad6ab8d569da079a6940fd1f32dc2e28e0bda209788730e05d2",
+  "preregistration_sha256": "871ca75ba56b4fdf7b88d3ce43ba5667e4483bfbe7025fce1ab7ae0ae9f85ab1",
   "budget_fraction": 0.45,
   "n_seeds": 30,
-  "elapsed_s": 58.8,
+  "elapsed_s": 59.29,
   "dev": {
     "template_split": "dev",
     "seed_offset": 0,

@@ -4,6 +4,25 @@ This document tracks every internal and external adversarial scientific audit co
 
 ---
 
+## Audit Round 9 — External Audit of `v0.9.0` ([`recommendations9.md`](recommendations9.md)) → Fixed in `v0.10.0`
+
+**Audited commits:** `8b80980` (Round-8 report) + `3c8cc46` (pre-registered code) + `55d131f` (`v0.9.0` results/docs, zero amends).
+
+**Verified OK by Round-9 Auditor:** Clean 3-commit separation & provenance (`dirty=False`), byte-identical rerun of all archives & probe JSON, `89/89` tests, `B4` zero comparison guesses, `B5` exact `[0, 0]` two-way CIs, `B8` tie-order-invariant within-policy `AURC(EU) < AURC(H)` across all 5 Table-2 policies, and clean MCP security (`0` escapes, `3,003/3,003` fuzz messages answered).
+
+**Findings (`J1–J10`) & Action Plan (`C1–C11`) Remediated in `v0.10.0` (`e6369f3` → `98ddfb9`, zero amends):**
+
+| ID | Severity | Round-9 Finding (Verbatim Evidence) | `v0.10.0` Fix & Verification |
+| :--- | :---: | :--- | :--- |
+| **J1 / C1** | CRITICAL | Adding a 1-line note repeating the true link collapsed 3 independent dated true reports into 1 source and flipped 3-vs-2 majority to the false answer (and cost 9 corroborated chains on the published benchmark: `60.0/73.8/64.8 → 51.7/70.8/61.1`). | **Fixed (`C1`):** Restricted same-date anchor forwarding strictly to substantive originals (`>= 20` date-stripped 3-shingles) and used complete-link matching for short pages, with $O(N)$ exact-text grouping & shingle bucketing (`test_r9_c1_source_counting_monotonicity_and_short_notes`). Restores all 9 corroborated chains (`90.3%` Dev / `88.8%` HO / `85.5%` HO2, `21 / 24` wrong) and runs 4,000 pages in `< 1 s`. |
+| **J2 / C3–C5** | CRITICAL | Headline in-repo score (`88.5 / 85.2`) did not transfer to unseen `S9` questions (`46.3 / 44.0` vs. `v0.7.0` `71.7 / 69.8` with `108/105` wrong); trailing adjuncts after `{root}` broke 1-hop questions (`0%`). | **Fixed (`C3, C5`; `C4` external process noted):** Published Claude's `S7–S9` transfer table directly beside Table 1 in `README.md` & `LESSONS_LEARNED.md`; stripped trailing adjuncts after `{root}`, handled 2-part questions, and added link-guided uncertain-depth fallback discounting Dirichlet evidence mass to strictly raise EU (`test_r9_c5_c6_c7…`). |
+| **J3 / C6** | HIGH | `"The original/2023 X measurements were withdrawn/superseded"` and `"X temperature figures were retracted"` scored `0.0%`; `"has been retracted"`, `"RETRACTED."`, `"This reading was wrong"`, and `"corrected to 15 ms"` were ignored. | **Fixed (`C6`):** Parsed deprecation subject by residual modifiers & metric match, stripped `has/have/had`, added standalone retraction/wrong handling & `"corrected to"` authoritative replacement + within-doc non-deprecated claim selection (`test_r9_c5_c6_c7…`). |
+| **J4–J5 / C7** | HIGH | Coordinated `and`/`but` negation (`", and the spare fan was not running"`) still cancelled readings (`0%`); `"is a cheaper alternative to"`, `"is mentioned in X training slides"`, `"(ticket INC4021)"`, `"In FY25"`, `"Order PO4512"`, and parenthetical asides broke. | **Fixed (`C7`):** Split coordinated `and`/`but`/`yet`/`so` clauses in `_value_clause_is_negated`, generalized copular `to/of` & passive-`in` guards, stripped parenthetical asides, and filtered `FY\d+` & reference/ticket/order codes (`test_r9_c5_c6_c7…`). |
+| **J6 / C2, C8** | HIGH | `results/heldout_run.log` was stale from `v0.7.0`; `verify_readme_tables.py` accepted `git_dirty: true`, zero SHA, stub symbolic files, tampered summaries vs. archives, comment-hidden markers, and stray rows before/indented around tables. | **Fixed (`C2, C8`):** `run_benchmark.py` now writes `results/heldout_run.log` directly and hashes it in `manifest.json`; `verify_readme_tables.py` checks manifest/prereg/log/archive hashes, full symbolic schemas, recomputes summary from `.jsonl.gz` archives, verifies `AUTO:PROSE_SUMMARY`, and rejects comment-hidden markers & stray table rows anywhere in Results (`test_r9_c8_c9_c10_c11…`). |
+| **J8–J10 / C9–C11** | MEDIUM/LOW | Long Markdown chunks lost parent entity, nested `# Lab / ## X / ### Results` collided, fenced code comments became headings; qualifiers worked only from a 10-word prefix list; CLI 0-token message, MCP `calibrated_correct` on user queries, quadratic `(was` bullet regex, and prose wording caveats. | **Fixed (`C9–C11`):** Full Markdown heading stacks + fenced code-block skipping; general pre-/post-nominal qualifiers (`maximum`, `minimum`, `average`, `sleep`, `idle`, `read`, `write`, etc.); CLI `"0 tokens read"` message, omitted ground-truth fields from MCP user queries, bounded `[^()]{0,80}` bullet regex, and corrected `Net C-W` & `AURC` scope statements (`test_r9_c8_c9_c10_c11…`). |
+
+---
+
 ## Audit Round 8 — External Audit of `v0.8.0` ([`recommendations8.md`](recommendations8.md)) → Fixed in `v0.9.0`
 
 **Audited commits:** `dd82016` (generator) + `38da0fa` (pre-registered code) + `76bdb0c` (`v0.8.0` results/docs, zero amends).
