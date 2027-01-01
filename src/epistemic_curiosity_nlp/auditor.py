@@ -22,9 +22,10 @@ from epistemic_curiosity_nlp.uncertainty import (
     diagonal_gaussian_fisher_rao_sq,
 )
 
-# Explicit errata/retractions only (never matches ordinary resolution prose).
+# Explicit document-level erratum headers only (Round-6 Z1: never treat 'retracted' or
+# 'No erratum has been issued' as authoritative!).
 _AUTHORITATIVE_RE = re.compile(
-    r"\b(?:erratum|retraction|retracted)\b",
+    r"^\s*(?:official\s+)?erratum(?:\s+notice)?\b",
     re.IGNORECASE,
 )
 # Round-3 S2: Strictly DEV-derived sentence-level "copied without new test" echo detector.
@@ -36,15 +37,29 @@ _PROVISIONAL_RE = re.compile(
     r"carries\s+over\s+an?\s+old)\b",
     re.IGNORECASE,
 )
-# Minimal sentence-level explicit supersession cues (strictly DEV-derived root, W3 directional):
-# Active supersession ("supersedes", "superseded the prior ...") vs passive deprecation ("was later superseded").
-_SUPERSESSION_RE = re.compile(
-    r"\b(?:supersed(?:e[sd]?|ing))\b",
+# Round-6 Z1: Directional, claim-scoped supersession & deprecation cues:
+# - Active supersession: "supersedes", "superseding", or active past "superseded" NOT preceded by passive aux.
+# - Self-referential passive deprecation: ONLY when the clause's own subject points at THIS reading
+#   ("This/That/It was later superseded/retracted") — NEVER when a new report says "The earlier figures were superseded"!
+_ACTIVE_SUPERSESSION_RE = re.compile(
+    r"\bsupersed(?:es|ing)\b|"
+    r"(?<!\bis\s)(?<!\bwas\s)(?<!\bare\s)(?<!\bwere\s)(?<!\bbe\s)(?<!\bbeen\s)(?<!\bbeing\s)(?<!\bgot\s)"
+    r"(?<!\blater\s)(?<!\bsince\s)(?<!\brecently\s)(?<!\balready\s)\bsuperseded\b",
     re.IGNORECASE,
 )
-_PASSIVE_SUPERSEDED_RE = re.compile(
-    r"\b(?:is|was|are|were|be|been|being|get|got)\s+(?:[a-z]+\s+){0,3}superseded\b(?!\s+by\s+this\b)",
+_PASSIVE_SUPERSEDED_ANY_RE = re.compile(
+    r"\b(?:is|was|are|were|be|been|being|get|got)\s+(?:[a-z]+\s+){0,3}"
+    r"(?:superseded|retracted|withdrawn|invalidated)\b(?!\s+by\s+this\b)",
     re.IGNORECASE,
+)
+_SELF_DEPRECATED_RE = re.compile(
+    r"^\s*(?:this|that|these|those|it)\b[^.;]{0,48}?\b"
+    r"(?:is|was|are|were|be|been|being|get|got)\s+(?:[a-z]+\s+){0,3}"
+    r"(?:superseded|retracted|withdrawn|invalidated)\b(?!\s+by\s+this\b)",
+    re.IGNORECASE,
+)
+_LINK_PREDICATES: frozenset[str] = frozenset(
+    {"uses", "operates_on", "depends_on", "relies_on", "connects_to", "linked_to"}
 )
 _MONTH_MAP: dict[str, int] = {
     "jan": 1,
@@ -94,8 +109,18 @@ _MY_DATE_RE = re.compile(
 )
 _QUARTER_DATE_RE = re.compile(r"\bQ([1-4])\s+(\d{4})\b|\b(\d{4})\s+Q([1-4])\b", re.IGNORECASE)
 _NEGATION_RE = re.compile(
-    r"\b(?:(?:does|did|is|was|are|were)\s+not|cannot|(?:never|no\s+longer)|"
-    r"retracted|incorrect|false\s+claim|not\s+true|invalidated)\b",
+    r"\b(?:(?:does|do|did|is|are|was|were|has|have|had|will|would|can|could)\s+not|"
+    r"(?:doesn|don|didn|isn|aren|wasn|weren|hasn|haven|hadn|won|wouldn|can|couldn)'t|"
+    r"(?:cannot|never|no\s+longer|stopped\s+using|migrated\s+away\s+from|"
+    r"incorrect|false\s+claim|not\s+true))\b",
+    re.IGNORECASE,
+)
+_NON_LINK_NEG_GUARD_RE = re.compile(
+    r"\b(?:not\s+(?:one|only|just)\b|(?:did|does|do)\s+not\s+fail\b)",
+    re.IGNORECASE,
+)
+_SCOPED_QUALIFIER_RE = re.compile(
+    r"\s+(?:in|at|during|for|on|under|within)\s+(?:the|a|an|our|its)\b",
     re.IGNORECASE,
 )
 _SUPERSEDED_CLAUSE_RE = re.compile(
@@ -148,29 +173,38 @@ _STOP_WORDS: frozenset[str] = frozenset(
     }
 )
 _NUMERIC_UNIT_RE = re.compile(
-    r"^\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)\s*([%a-zA-Z/_-]*)\s*$"
+    r"^\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([kM])?\s*([%µμa-zA-Z/_-]*)\s*$"
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\-\*#])|\n+")
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
 _MD_BULLET_KV_RE = re.compile(
     r"^\s*[-*•]\s*\*{0,2}([A-Za-z][A-Za-z0-9 _/-]{1,48}?)\*{0,2}\s*[:=]\s*\*{0,2}(.+?)\*{0,2}\s*$"
 )
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$")
 _ENTITY_PAT = r"([A-Z][A-Za-z0-9_-]*(?:\s+(?:[A-Z][A-Za-z0-9_-]*|\d+(?:\.\d+)?|of|for|and|in)){0,5})"
 _PRED_PAT = r"([a-zA-Z][a-zA-Z0-9 _/-]{1,36}?)"
 
 # Canonical SI unit conversion table: (raw_unit_key -> (canonical_unit, multiplier))
-# Case-sensitive overrides (e.g., MW vs mW) are checked before lowercasing.
+# Case-sensitive overrides (e.g., MW vs mW, MB/s vs Mb/s) are checked before lowercasing (Z7).
 _UNIT_CONVERSIONS_CASE: dict[str, tuple[str, float]] = {
     "MW": ("w", 1_000_000.0),
     "mW": ("w", 0.001),
     "kW": ("w", 1_000.0),
     "W": ("w", 1.0),
+    "GB/s": ("gb/s", 1.0),
+    "MB/s": ("gb/s", 1.0 / 1024.0),
+    "KB/s": ("gb/s", 1.0 / (1024.0 * 1024.0)),
+    "Gb/s": ("gb/s", 0.125),
+    "Mb/s": ("gb/s", 0.125 / 1024.0),
+    "Kb/s": ("gb/s", 0.125 / (1024.0 * 1024.0)),
 }
 _UNIT_CONVERSIONS_LOWER: dict[str, tuple[str, float]] = {
     "%": ("%", 1.0),
     "percent": ("%", 1.0),
     "pct": ("%", 1.0),
     "us": ("ms", 0.001),
+    "µs": ("ms", 0.001),
+    "μs": ("ms", 0.001),
     "ms": ("ms", 1.0),
     "msec": ("ms", 1.0),
     "millisecond": ("ms", 1.0),
@@ -180,6 +214,9 @@ _UNIT_CONVERSIONS_LOWER: dict[str, tuple[str, float]] = {
     "secs": ("ms", 1_000.0),
     "second": ("ms", 1_000.0),
     "seconds": ("ms", 1_000.0),
+    "min": ("ms", 60_000.0),
+    "minute": ("ms", 60_000.0),
+    "minutes": ("ms", 60_000.0),
     "hz": ("hz", 1.0),
     "khz": ("hz", 1_000.0),
     "mhz": ("hz", 1_000_000.0),
@@ -284,40 +321,40 @@ _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # "<Entity> operates/runs on <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+|did\s+not\s+)?(?:operates?|runs?)\s+on\s+{_VAL_SPAN}",
+            rf"^{_ENTITY_PAT}\s+(?:(?:does|do|did)\s+not\s+|(?:doesn|don|didn)'t\s+|no\s+longer\s+)?(?:operates?|runs?)\s+on\s+{_VAL_SPAN}",
         ),
         "fixed:operates_on",
     ),
     # "<Entity> uses/utilizes <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+|did\s+not\s+)?(?:uses?|utilizes?)\s+{_VAL_SPAN}",
+            rf"^{_ENTITY_PAT}\s+(?:(?:does|do|did)\s+not\s+|(?:doesn|don|didn)'t\s+|no\s+longer\s+|stopped\s+)?(?:uses?|using|utilizes?)\s+{_VAL_SPAN}",
         ),
         "fixed:uses",
     ),
     # "<Entity> achieved <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:did\s+not\s+)?achieved?\s+{_VAL_SPAN}",
+            rf"^{_ENTITY_PAT}\s+(?:did\s+not\s+|didn't\s+)?achieved?\s+{_VAL_SPAN}",
         ),
         "fixed:achieved",
     ),
     # "<Entity> requires/produces/depends on/connects to <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?(requires?|produces?|outputs?|costs?|contains?)\s+{_VAL_SPAN}",
+            rf"^{_ENTITY_PAT}\s+(?:(?:does|do|did)\s+not\s+|(?:doesn|don|didn)'t\s+|no\s+longer\s+)?(requires?|produces?|outputs?|costs?|contains?)\s+{_VAL_SPAN}",
         ),
         "verb_pred",
     ),
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?(?:depends?\s+on|relies?\s+on)\s+{_VAL_SPAN}",
+            rf"^{_ENTITY_PAT}\s+(?:(?:does|do|did)\s+not\s+|(?:doesn|don|didn)'t\s+|no\s+longer\s+)?(?:depends?\s+on|relies?\s+on)\s+{_VAL_SPAN}",
         ),
         "fixed:depends_on",
     ),
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?connects?\s+to\s+{_VAL_SPAN}",
+            rf"^{_ENTITY_PAT}\s+(?:(?:does|do|did)\s+not\s+|(?:doesn|don|didn)'t\s+|no\s+longer\s+)?connects?\s+to\s+{_VAL_SPAN}",
         ),
         "fixed:connects_to",
     ),
@@ -366,7 +403,7 @@ def _format_canonical_float(val: float) -> str:
 
 
 def _parse_numeric_value(raw_val: str) -> tuple[float, str] | None:
-    """Parse a numeric value + unit and canonicalize standard SI/percentage units."""
+    """Parse a numeric value + optional scale suffix (k/M) + unit and canonicalize SI/percentage units."""
     stripped = raw_val.strip().strip(" .,:;\"'")
     match = _NUMERIC_UNIT_RE.match(stripped)
     if not match:
@@ -375,7 +412,24 @@ def _parse_numeric_value(raw_val: str) -> tuple[float, str] | None:
         num = float(match.group(1).replace(",", ""))
     except ValueError:
         return None
-    unit_raw = match.group(2).strip()
+    scale_suffix = match.group(2) or ""
+    unit_raw = match.group(3).strip()
+    combined_unit = f"{scale_suffix}{unit_raw}"
+    # Check full unit string FIRST so 'MB/s', 'Mb/s', 'MW', 'kW', 'kb/s', 'MHz' are NEVER split into scale+unit!
+    if combined_unit in _UNIT_CONVERSIONS_CASE:
+        canon_unit, mult = _UNIT_CONVERSIONS_CASE[combined_unit]
+        return num * mult, canon_unit
+    if combined_unit.lower() in _UNIT_CONVERSIONS_LOWER:
+        canon_unit, mult = _UNIT_CONVERSIONS_LOWER[combined_unit.lower()]
+        return num * mult, canon_unit
+    # Otherwise, treat trailing 'k'/'M' as a scale multiplier ONLY when followed by a separate unit (e.g. '1.5M qps')
+    if scale_suffix and unit_raw:
+        if scale_suffix == "k":
+            num *= 1_000.0
+        elif scale_suffix == "M":
+            num *= 1_000_000.0
+    elif scale_suffix and not unit_raw:
+        unit_raw = scale_suffix
     if unit_raw in _UNIT_CONVERSIONS_CASE:
         canon_unit, mult = _UNIT_CONVERSIONS_CASE[unit_raw]
         return num * mult, canon_unit
@@ -420,18 +474,43 @@ def _extract_title_subject(title: str) -> str:
     return cleaned or "Document"
 
 
+_FUTURE_DATE_PREFIX_RE = re.compile(
+    r"\b(?:due|next|scheduled|planned|upcoming|expires?|until|by|before|target(?:ed)?)\b[^.;]{0,32}$",
+    re.IGNORECASE,
+)
+_PUB_DATE_PREFIX_RE = re.compile(
+    r"\b(?:dated|recorded|logged|filed|issued|published|updated|measured|collected|as\s+of)\b[^.;]{0,20}$",
+    re.IGNORECASE,
+)
+
+
 def _extract_doc_date_detailed(text: str) -> tuple[str | None, int | None, int]:
-    """Extract the latest valid publication date (exact day, coarse month, or coarse quarter).
+    """Extract the publication date (exact day, coarse month, or coarse quarter), ignoring
+    future scheduled/review dates such as 'Next review due 2026-03-01' (Round-6 Z11).
 
     Returns ``(iso_date, ordinal, granularity)`` where granularity is:
       0 = exact day, 1 = month-year ("June 2025"), 2 = quarter-year ("Q2 2025"), 3 = none.
     """
-    exact_dates: list[datetime.date] = []
+    pub_exact: list[datetime.date] = []
+    other_exact: list[datetime.date] = []
+
+    def _classify_pos(start: int) -> str:
+        prefix = text[max(0, start - 48) : start]
+        if _FUTURE_DATE_PREFIX_RE.search(prefix):
+            return "future"
+        if _PUB_DATE_PREFIX_RE.search(prefix):
+            return "pub"
+        return "other"
+
     for m in _ISO_DATE_RE.finditer(text):
         try:
             dt = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
             if 1900 <= dt.year <= 2100:
-                exact_dates.append(dt)
+                kind = _classify_pos(m.start())
+                if kind == "pub":
+                    pub_exact.append(dt)
+                elif kind == "other":
+                    other_exact.append(dt)
         except ValueError:
             continue
     for m in _MDY_DATE_RE.finditer(text):
@@ -441,7 +520,11 @@ def _extract_doc_date_detailed(text: str) -> tuple[str | None, int | None, int]:
         try:
             dt = datetime.date(int(m.group(3)), month, int(m.group(2)))
             if 1900 <= dt.year <= 2100:
-                exact_dates.append(dt)
+                kind = _classify_pos(m.start())
+                if kind == "pub":
+                    pub_exact.append(dt)
+                elif kind == "other":
+                    other_exact.append(dt)
         except ValueError:
             continue
     for m in _DMY_DATE_RE.finditer(text):
@@ -451,14 +534,22 @@ def _extract_doc_date_detailed(text: str) -> tuple[str | None, int | None, int]:
         try:
             dt = datetime.date(int(m.group(3)), month, int(m.group(1)))
             if 1900 <= dt.year <= 2100:
-                exact_dates.append(dt)
+                kind = _classify_pos(m.start())
+                if kind == "pub":
+                    pub_exact.append(dt)
+                elif kind == "other":
+                    other_exact.append(dt)
         except ValueError:
             continue
-    if exact_dates:
-        best = max(exact_dates)
+    if pub_exact:
+        best = max(pub_exact)
+        return best.isoformat(), best.toordinal(), 0
+    if other_exact:
+        best = max(other_exact)
         return best.isoformat(), best.toordinal(), 0
 
-    coarse_dates: list[tuple[datetime.date, int]] = []
+    pub_coarse: list[tuple[datetime.date, int]] = []
+    other_coarse: list[tuple[datetime.date, int]] = []
     for m in _MY_DATE_RE.finditer(text):
         month = _MONTH_MAP.get(m.group(1).lower())
         if month is None:
@@ -466,7 +557,11 @@ def _extract_doc_date_detailed(text: str) -> tuple[str | None, int | None, int]:
         try:
             dt = datetime.date(int(m.group(2)), month, 15)
             if 1900 <= dt.year <= 2100:
-                coarse_dates.append((dt, 1))
+                kind = _classify_pos(m.start())
+                if kind == "pub":
+                    pub_coarse.append((dt, 1))
+                elif kind == "other":
+                    other_coarse.append((dt, 1))
         except ValueError:
             continue
     for m in _QUARTER_DATE_RE.finditer(text):
@@ -478,11 +573,16 @@ def _extract_doc_date_detailed(text: str) -> tuple[str | None, int | None, int]:
         try:
             dt = datetime.date(yr, mid_month, 15)
             if 1900 <= dt.year <= 2100:
-                coarse_dates.append((dt, 2))
+                kind = _classify_pos(m.start())
+                if kind == "pub":
+                    pub_coarse.append((dt, 2))
+                elif kind == "other":
+                    other_coarse.append((dt, 2))
         except ValueError:
             continue
-    if coarse_dates:
-        best_dt, gran = max(coarse_dates, key=lambda pair: (pair[0], -pair[1]))
+    chosen_coarse = pub_coarse if pub_coarse else other_coarse
+    if chosen_coarse:
+        best_dt, gran = max(chosen_coarse, key=lambda pair: (pair[0], -pair[1]))
         return best_dt.isoformat(), best_dt.toordinal(), gran
     return None, None, 3
 
@@ -496,22 +596,71 @@ def _extract_doc_date(text: str) -> tuple[str | None, int | None]:
 _CAMEL_OR_NUM_ENT_RE = re.compile(
     r"\b(?:[A-Z][a-z]+[A-Z][A-Za-z0-9_-]*|[A-Z][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)\b"
 )
+_TITLE_PHRASE_ENT_RE = re.compile(
+    r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b"
+)
 _KNOWN_ATTR_RE = re.compile(
     r"\b(latency|throughput|accuracy|power|memory|bandwidth|year)\b",
     re.IGNORECASE,
 )
+_UNIT_PAT = (
+    r"%|gb/s|mb/s|kb/s|msec|ms|minutes|minute|min|sec|s|µs|μs|us|"
+    r"ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g"
+)
+_NUM_CORE_PAT = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _MEASURE_WITH_UNIT_RE = re.compile(
-    r"\b(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(%|gb/s|mb/s|kb/s|msec|ms|sec|s|us|ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g)(?=\b|[\s.,;:)]|$)",
+    rf"(?<![\d.,a-zA-Z])(?<!\d\s)([+-]?{_NUM_CORE_PAT})(?:([kM])(?=\s+(?:{_UNIT_PAT})(?=\b|[\s.,;:)]|$)))?\s*({_UNIT_PAT})(?=\b|[\s.,;:)]|$)",
     re.IGNORECASE,
 )
 _YEAR_VAL_RE = re.compile(r"\b((?:19|20)\d{2})\b")
 _FROM_TO_SPAN_RE = re.compile(
-    r"\bfrom\s+(?P<old>\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s*(?:%|gb/s|mb/s|kb/s|msec|ms|sec|s|us|ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g))?)"
-    r"\s+to\s+(?P<new>\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s*(?:%|gb/s|mb/s|kb/s|msec|ms|sec|s|us|ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g))?)",
+    rf"\bfrom\s+(?P<old>[+-]?{_NUM_CORE_PAT}(?:\s*[kM]?\s*(?:{_UNIT_PAT}))?)"
+    rf"\s+to\s+(?P<new>[+-]?{_NUM_CORE_PAT}(?:\s*[kM]?\s*(?:{_UNIT_PAT}))?)",
+    re.IGNORECASE,
+)
+_TO_FROM_SPAN_RE = re.compile(
+    rf"\bto\s+(?P<new>[+-]?{_NUM_CORE_PAT}(?:\s*[kM]?\s*(?:{_UNIT_PAT}))?)"
+    rf"\s+from\s+(?P<old>[+-]?{_NUM_CORE_PAT}(?:\s*[kM]?\s*(?:{_UNIT_PAT}))?)",
+    re.IGNORECASE,
+)
+_ARROW_SPAN_RE = re.compile(
+    rf"(?P<old>[+-]?{_NUM_CORE_PAT}(?:\s*[kM]?\s*(?:{_UNIT_PAT}))?)\s*(?:->|→)\s*"
+    rf"(?P<new>[+-]?{_NUM_CORE_PAT}(?:\s*[kM]?\s*(?:{_UNIT_PAT}))?)",
+    re.IGNORECASE,
+)
+_DELTA_TO_SPAN_RE = re.compile(
+    rf"\b(?:rose|fell|dropped|climbed|grew|increased|decreased|cut|reduced|raised)\s+"
+    rf"(?:by\s+)?[+-]?{_NUM_CORE_PAT}(?:\s*[kM]?\s*(?:{_UNIT_PAT}))?\s+to\s+"
+    rf"(?P<new>[+-]?{_NUM_CORE_PAT}(?:\s*[kM]?\s*(?:{_UNIT_PAT}))?)",
+    re.IGNORECASE,
+)
+_NON_READING_RANGE_RE = re.compile(
+    rf"(?:\b(?:ranges?\s+from|varied?\s+from|varies\s+from|tested\s+from|between\s+\S+(?:\s+\S+)?\s+and)\b|"
+    rf"(?<!\S)\d+(?:\.\d+)?\s*[-\u2013\u2014]\s*\d+(?:\.\d+)?\s*(?:{_UNIT_PAT})\b|"
+    rf"\b\d+(?:\.\d+)?\s+to\s+\d+(?:\.\d+)?\s*(?:{_UNIT_PAT})\b)",
+    re.IGNORECASE,
+)
+_TOLERANCE_RE = re.compile(
+    rf"(?P<center>[+-]?{_NUM_CORE_PAT})\s*(?:±|\+/-)\s*(?:{_NUM_CORE_PAT})\s*(?P<unit>{_UNIT_PAT})(?=\b|[\s.,;:)]|$)",
+    re.IGNORECASE,
+)
+_BOUND_OR_DELTA_RE = re.compile(
+    rf"\b(?:under|below|above|over|at\s+least|at\s+most|never\s+exceed(?:ed|s)?|"
+    rf"must\s+keep[^.;]{{0,30}}?(?:below|under|above|over)|"
+    rf"(?:raised|increased|decreased|reduced|cut|rose|fell|dropped|grew)[^.;]{{0,24}}?\bby)\s+"
+    rf"[+-]?{_NUM_CORE_PAT}",
+    re.IGNORECASE,
+)
+_NON_US_NUM_RE = re.compile(
+    rf"(?:\b\d{{1,3}}\s+\d{{3}}\s*(?:{_UNIT_PAT})|\b\d+,\d{{1,2}}\s*(?:{_UNIT_PAT})|\b\d{{1,3}}\.\d{{3}},\d+\s*(?:{_UNIT_PAT}))",
     re.IGNORECASE,
 )
 _TRAILING_PREP_RE = re.compile(
-    r"\s+(?:for|in|on|with|to|at|during|across|under|from|as|by)\b.*$",
+    r"\s+(?:for|in|on|with|to|at|during|across|under|from|as|by|because|while|where|when|which)\b.*$",
+    re.IGNORECASE,
+)
+_SYMMETRIC_COMENTION_RE = re.compile(
+    r"\b(?:beside|in\s+the\s+same\b|shares?\s+[^.;]{0,30}\bwith|compar(?:ed|ing)\s+[^.;]{0,24}\bwith)\b",
     re.IGNORECASE,
 )
 # Strictly DEV-present speculative/non-assertive clause cues (zero heldout/heldout2-only words).
@@ -541,9 +690,35 @@ def _learn_dev_metric_unit_map() -> dict[str, frozenset[str]]:
 
 
 def _format_measure_match(m: re.Match[str]) -> str:
+    if m.lastindex and m.lastindex >= 3:
+        num_s = m.group(1)
+        scale_s = m.group(2) or ""
+        unit_s = m.group(3)
+        full_num = f"{num_s}{scale_s}"
+        return f"{full_num}{unit_s}" if unit_s == "%" else f"{full_num} {unit_s}"
     if m.lastindex and m.lastindex >= 2:
         return f"{m.group(1)}{m.group(2)}" if m.group(2) == "%" else f"{m.group(1)} {m.group(2)}"
     return m.group(1)
+
+
+def _is_non_reading_clause(text: str) -> bool:
+    """Return True if the clause states a range, bound, target, delta-only, or ambiguous non-US format (Z7)."""
+    if _NON_US_NUM_RE.search(text):
+        return True
+    if _BOUND_OR_DELTA_RE.search(text) and not _DELTA_TO_SPAN_RE.search(text):
+        return True
+    return bool(_NON_READING_RANGE_RE.search(text))
+
+
+def _extract_transition_target(text: str) -> str | None:
+    """Extract the resulting value from an explicit transition ('from A to B', 'to B from A', 'A -> B', 'rose d to B')."""
+    if _NON_READING_RANGE_RE.search(text):
+        return None
+    for pat in (_DELTA_TO_SPAN_RE, _TO_FROM_SPAN_RE, _ARROW_SPAN_RE, _FROM_TO_SPAN_RE):
+        m = pat.search(text)
+        if m is not None:
+            return m.group("new").strip()
+    return None
 
 
 def _select_best_measure_match(
@@ -554,7 +729,7 @@ def _select_best_measure_match(
     allowed_units: frozenset[str] | None,
 ) -> re.Match[str] | None:
     """Select the target measurement from a multi-quantity clause using DEV unit family,
-    directional 'from A to B' resolution (W4), and comma sub-clause locality (V1b).
+    directional transition resolution (W4/Z7), and comma sub-clause locality (V1b).
     Refuses to guess when two same-unit measurements share a sub-clause without a transition.
     """
     if not matches:
@@ -574,13 +749,15 @@ def _select_best_measure_match(
     if len(candidates) == 1:
         return candidates[0]
 
-    # W4: Directional "from <old> to <new>" transition — choose the resulting <new> measurement!
-    ft_m = _FROM_TO_SPAN_RE.search(stripped)
-    if ft_m is not None:
-        new_lo, new_hi = ft_m.span("new")
-        for m in candidates:
-            if m.start() >= new_lo - 1 and m.end() <= new_hi + 1:
-                return m
+    # W4/Z7: Directional transition ("from A to B", "to B from A", "A -> B", "rose d to B")
+    if not _NON_READING_RANGE_RE.search(stripped):
+        for pat in (_DELTA_TO_SPAN_RE, _TO_FROM_SPAN_RE, _ARROW_SPAN_RE, _FROM_TO_SPAN_RE):
+            ft_m = pat.search(stripped)
+            if ft_m is not None:
+                new_lo, new_hi = ft_m.span("new")
+                for m in candidates:
+                    if m.start() >= new_lo - 1 and m.end() <= new_hi + 1:
+                        return m
 
     # Disambiguate remaining same-unit quantities across comma sub-clauses (e.g. "At 50% load, X hit 94% accuracy.")
     ent_pos = stripped.find(entity)
@@ -639,7 +816,7 @@ def _extract_non_date_measurements(text: str, allow_bare_years: bool = False) ->
     found: list[str] = []
     seen: set[str] = set()
     for m in _MEASURE_WITH_UNIT_RE.finditer(stripped):
-        raw_val = f"{m.group(1)}{m.group(2)}" if m.group(2) == "%" else f"{m.group(1)} {m.group(2)}"
+        raw_val = _format_measure_match(m)
         norm = _normalize_value(raw_val)
         if norm not in seen:
             seen.add(norm)
@@ -654,20 +831,34 @@ def _extract_non_date_measurements(text: str, allow_bare_years: bool = False) ->
 
 
 def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str] | None:
-    """Syntax-agnostic English clause extractor for unseen value and link phrasings (V1a, V1b).
+    """Syntax-agnostic English clause extractor for unseen value and link phrasings (V1a, V1b, Z7, Z9).
 
     Zero direction verb lists and zero per-template regexes:
       1. Value claim: declarative clause (<= 24 words) containing 1 entity, 1 metric attribute,
-         and >= 1 non-date measurement, disambiguated via DEV-learned metric-to-unit mapping
-         and comma-clause locality when multiple quantities appear (e.g. "At 50% load, ...").
+         and >= 1 non-date measurement, disambiguated via DEV-learned metric-to-unit mapping,
+         directional transitions, tolerance center extraction, and comma-clause locality.
+         Refuses ranges, bounds, targets, and delta-only clauses (Z7).
       2. Link claim: declarative clause (<= 20 words, no metric attribute or measurement)
-         containing exactly 2 distinct entities, stored as an undirected ``linked_to`` edge
-         so multi-hop traversal follows from the question root entity without verb lists.
+         containing exactly 2 distinct entities without symmetric co-mention prepositions,
+         stored as an undirected ``linked_to`` edge.
     """
     if _SPECULATIVE_CLAUSE_RE.search(clause):
         return None
     stripped = _strip_date_mentions(clause)
     entities = list(dict.fromkeys(_CAMEL_OR_NUM_ENT_RE.findall(stripped)))
+    if not entities:
+        # Z11: Fall back to Title-Case multi-word proper names (e.g. "Payment Gateway", "Helios Protocol")
+        for tm in _TITLE_PHRASE_ENT_RE.finditer(stripped):
+            cand = tm.group(1).strip()
+            first_w = cand.split()[0].lower()
+            if first_w in _STOP_WORDS or first_w in {"during", "while", "when", "since", "after", "before"}:
+                parts = cand.split()[1:]
+                if len(parts) >= 2:
+                    cand = " ".join(parts)
+                else:
+                    continue
+            if cand not in entities:
+                entities.append(cand)
     if not entities:
         return None
 
@@ -675,21 +866,27 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str] | None:
     if len(entities) == 1 and len(stripped.split()) <= 24:
         attrs = list(dict.fromkeys(m.group(1).lower() for m in _KNOWN_ATTR_RE.finditer(stripped)))
         if len(attrs) == 1:
+            if _is_non_reading_clause(stripped):
+                return None
             pred = attrs[0]
+            # Z7: Handle "12 ± 3 ms" -> central value "12 ms" (never "3 ms")
+            tol_m = _TOLERANCE_RE.search(stripped)
+            if tol_m is not None:
+                c_val = tol_m.group("center")
+                u_val = tol_m.group("unit")
+                val = f"{c_val}{u_val}" if u_val == "%" else f"{c_val} {u_val}"
+                return (entities[0], pred, val)
             dev_unit_map = _learn_dev_metric_unit_map()
             allowed_units = dev_unit_map.get(pred)
             if pred != "year":
-                unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(stripped))
+                # Strip parenthetical historical notes like "(was 40 ms)" before matching
+                cleaned_meas_clause = re.sub(r"\(\s*(?:was|formerly|previously)\b[^)]*\)", " ", stripped, flags=re.IGNORECASE)
+                unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(cleaned_meas_clause))
                 chosen = _select_best_measure_match(
-                    stripped, unit_matches, entities[0], pred, allowed_units
+                    cleaned_meas_clause, unit_matches, entities[0], pred, allowed_units
                 )
                 if chosen is not None:
-                    val = (
-                        f"{chosen.group(1)}{chosen.group(2)}"
-                        if chosen.group(2) == "%"
-                        else f"{chosen.group(1)} {chosen.group(2)}"
-                    )
-                    return (entities[0], pred, val)
+                    return (entities[0], pred, _format_measure_match(chosen))
             else:
                 yr_matches = list(_YEAR_VAL_RE.finditer(stripped))
                 chosen = _select_best_measure_match(
@@ -712,9 +909,74 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str] | None:
         # Reject simple noun-phrase coordination ("E1 and E2", "E1 or E2", "E1 vs E2")
         if re.fullmatch(r"[,]?\s*(?:and|or|vs\.?|versus)\s*", between, flags=re.IGNORECASE):
             return None
+        # Z9: Reject symmetric co-occurrence clauses ("benchmarked alongside", "shares a rack with", etc.)
+        if _SYMMETRIC_COMENTION_RE.search(between):
+            return None
         return (e1, "linked_to", e2)
 
     return None
+
+
+def _preprocess_document_segments(text: str) -> list[str]:
+    """Join hard-wrapped prose lines inside paragraphs while preserving Markdown headings,
+    bullets, tables, and blank-line paragraph boundaries (Round-6 Z11).
+    """
+    if not text or not text.strip():
+        return []
+    lines = text.splitlines()
+    blocks: list[str] = []
+    prose_buf: list[str] = []
+
+    def _flush_prose() -> None:
+        if prose_buf:
+            joined = " ".join(p.strip() for p in prose_buf if p.strip())
+            if joined:
+                blocks.append(joined)
+            prose_buf.clear()
+
+    for raw_line in lines:
+        s = raw_line.strip()
+        if not s:
+            _flush_prose()
+            continue
+        if (
+            _MD_HEADING_RE.match(s)
+            or _MD_BULLET_KV_RE.match(s)
+            or re.match(r"^\s*[-*•]\s+", raw_line)
+            or (s.startswith("|") and "|" in s[1:])
+        ):
+            _flush_prose()
+            blocks.append(s)
+        else:
+            prose_buf.append(s)
+    _flush_prose()
+
+    segments: list[str] = []
+    for blk in blocks:
+        if _MD_HEADING_RE.match(blk) or _MD_BULLET_KV_RE.match(blk) or (blk.startswith("|") and "|" in blk[1:]):
+            segments.append(blk)
+        else:
+            for seg in _SENTENCE_SPLIT_RE.split(blk):
+                seg_s = seg.strip()
+                if seg_s:
+                    segments.append(seg_s)
+    return segments
+
+
+def _link_clause_polarity(clause: str, entity2: str) -> tuple[float, bool]:
+    """Evaluate negation strictly within the link clause (before ``entity2``) and detect
+    trailing scoped qualifiers such as 'in the visitor demo room' (Round-6 Z1/Y5).
+    """
+    e2_pos = clause.find(entity2)
+    scope_prefix = clause[:e2_pos] if e2_pos > 0 else clause
+    if _NON_LINK_NEG_GUARD_RE.search(scope_prefix):
+        return 1.0, False
+    neg_m = _NEGATION_RE.search(scope_prefix)
+    if neg_m is None:
+        return 1.0, False
+    tail = clause[e2_pos + len(entity2) :] if e2_pos >= 0 else ""
+    is_scoped = bool(_SCOPED_QUALIFIER_RE.search(tail))
+    return -1.0, is_scoped
 
 
 def extract_claims(doc: Document) -> list[ClaimTriple]:
@@ -728,24 +990,26 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
     doc_date_iso, doc_date_ord, doc_date_gran = _extract_doc_date_detailed(doc.text)
     doc_is_auth = bool(_AUTHORITATIVE_RE.search(doc.title))
     current_subject = _extract_title_subject(doc.title)
-    text_has_auth_header = bool(_AUTHORITATIVE_RE.search(doc.text[:160]))
+    text_has_auth_header = bool(_AUTHORITATIVE_RE.match(doc.text.lstrip()[:120]))
 
-    raw_segments = _SENTENCE_SPLIT_RE.split(doc.text.strip()) if doc.text.strip() else []
+    raw_segments = _preprocess_document_segments(doc.text)
 
-    # Sentence-level epistemic cues (Round-3 S2b & Round-5 W3 directional supersession):
-    # Passive "was/is/has been superseded" marks THIS doc as deprecated (NEVER superseding,
-    # and NEVER turns off copy-echo detection!). Active "supersedes ..." marks THIS doc superseding.
+    # Round-6 Z1: Claim-scoped epistemic cues (never deprecate a new report because it says
+    # "The earlier figures have been superseded" or "The old cabling was superseded"!).
     doc_is_deprecated = any(
-        bool(_PASSIVE_SUPERSEDED_RE.search(seg)) for seg in raw_segments if seg.strip()
+        bool(_SELF_DEPRECATED_RE.search(seg)) for seg in raw_segments if seg.strip()
     )
     doc_has_supersession = (not doc_is_deprecated) and any(
-        bool(_SUPERSESSION_RE.search(seg)) and not bool(_PASSIVE_SUPERSEDED_RE.search(seg))
+        bool(_ACTIVE_SUPERSESSION_RE.search(seg)) and not bool(_PASSIVE_SUPERSEDED_ANY_RE.search(seg))
         for seg in raw_segments
         if seg.strip()
     )
     doc_is_copy_echo = (not doc_has_supersession) and any(
         bool(_PROVISIONAL_RE.search(seg))
-        and not (bool(_SUPERSESSION_RE.search(seg)) and not bool(_PASSIVE_SUPERSEDED_RE.search(seg)))
+        and not (
+            bool(_ACTIVE_SUPERSESSION_RE.search(seg))
+            and not bool(_PASSIVE_SUPERSEDED_ANY_RE.search(seg))
+        )
         for seg in raw_segments
         if seg.strip()
     )
@@ -753,6 +1017,8 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
     # Pre-scan all non-date measurements in doc for structural back-reference (Round-3 S2a)
     doc_unit_measures = _extract_non_date_measurements(doc.text, allow_bare_years=False)
     doc_year_measures = _extract_non_date_measurements(doc.text, allow_bare_years=True)
+
+    table_headers: list[str] = []
 
     for seg_idx, raw_seg in enumerate(raw_segments):
         seg = raw_seg.strip()
@@ -762,16 +1028,62 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         heading_match = _MD_HEADING_RE.match(seg)
         if heading_match:
             current_subject = _extract_title_subject(heading_match.group(1))
+            table_headers = []
             continue
 
-        seg_is_auth = doc_is_auth or text_has_auth_header or bool(_AUTHORITATIVE_RE.search(seg))
+        # Z11: Markdown table support (e.g., "| metric | value |" or "| system | latency |")
+        if seg.startswith("|") and "|" in seg[1:]:
+            if _MD_TABLE_SEP_RE.match(seg):
+                continue
+            cells = [c.strip().strip("*") for c in seg.strip("|").split("|")]
+            if len(cells) >= 2:
+                c0_low = cells[0].lower()
+                c1_low = cells[1].lower()
+                if not table_headers and (
+                    c0_low in {"metric", "attribute", "property", "field", "parameter", "key", "system", "entity", "name"}
+                    or c1_low in {"value", "reading", "measurement", "result"}
+                ):
+                    table_headers = [c.lower() for c in cells]
+                    continue
+                pred_raw = cells[0]
+                val_raw = _clean_value_surface(cells[1])
+                if pred_raw and val_raw and not _is_non_reading_clause(val_raw):
+                    pred_norm = _normalize_predicate(pred_raw)
+                    val_norm = _normalize_value(val_raw)
+                    key = (_normalize_subject(current_subject), pred_norm, val_norm, 1)
+                    if key[0] and key[1] and key[2] and key not in seen_keys:
+                        seen_keys.add(key)
+                        claims.append(
+                            ClaimTriple(
+                                subject=current_subject,
+                                predicate=pred_norm,
+                                value=val_raw,
+                                polarity=1.0,
+                                doc_id=doc.doc_id,
+                                span=seg[:240],
+                                confidence=1.0,
+                                is_authoritative=doc_is_auth and not doc_is_deprecated,
+                                published_date=doc_date_iso,
+                                published_ord=doc_date_ord,
+                                date_granularity=doc_date_gran,
+                                is_provisional=doc_is_copy_echo,
+                                is_superseding=doc_has_supersession and not doc_is_deprecated,
+                                is_deprecated=doc_is_deprecated,
+                            )
+                        )
+            continue
+        table_headers = []
+
+        seg_is_auth = (doc_is_auth or text_has_auth_header or bool(_AUTHORITATIVE_RE.match(seg))) and (
+            not doc_is_deprecated
+        )
 
         main_clause = _SUPERSEDED_CLAUSE_RE.sub("", seg).strip()
         main_clause = _LEAD_PREFIX_RE.sub("", main_clause).strip()
         if not main_clause:
             continue
 
-        is_negated = bool(_NEGATION_RE.search(main_clause))
+        is_negated = bool(_NEGATION_RE.search(main_clause)) and not bool(_NON_LINK_NEG_GUARD_RE.search(main_clause))
         polarity = -1.0 if is_negated else 1.0
         is_authoritative = seg_is_auth and polarity > 0.0
         is_provisional = doc_is_copy_echo and not is_authoritative
@@ -796,7 +1108,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         if bullet_match:
             pred_raw = bullet_match.group(1).strip()
             val_raw = _clean_value_surface(bullet_match.group(2))
-            if pred_raw and val_raw:
+            if pred_raw and val_raw and not _is_non_reading_clause(val_raw):
                 subj_surface = current_subject
                 pred_norm = _normalize_predicate(pred_raw)
                 val_norm = _normalize_value(val_raw)
@@ -840,6 +1152,9 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 pred_raw = match.group(1)
                 subj_raw = match.group(2)
                 val_raw = match.group(3)
+                p_first = pred_raw.strip().split()[0].lower() if pred_raw.strip() else ""
+                if p_first in _STOP_WORDS or len(pred_raw.strip().split()) > 3:
+                    continue
             elif mode in {"subj_pred_val", "subj_pred_val_colon", "verb_pred"}:
                 subj_raw = match.group(1)
                 pred_raw = match.group(2)
@@ -859,23 +1174,84 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             pred_norm = _normalize_predicate(pred_raw)
             val_surface = _clean_value_surface(val_raw)
 
-            # W4: Trim trailing modifiers on structured measurements & link targets cleanly
+            # Z9: For structured link patterns, extract component entity token(s) cleanly
+            # ("uses the VexaCore34 module" -> VexaCore34; "uses A and B" -> A, B) and
+            # scope negation strictly to the main link clause (before the target entity)!
+            if pred_norm in _LINK_PREDICATES:
+                # Truncate trailing relative/causal clauses before scanning entities
+                obj_head = re.split(r",|\b(?:because|while|where|when|which|that)\b", val_surface, maxsplit=1, flags=re.IGNORECASE)[0]
+                obj_head = _TRAILING_PREP_RE.sub("", obj_head).strip()
+                link_targets = list(dict.fromkeys(_CAMEL_OR_NUM_ENT_RE.findall(obj_head)))
+                if not link_targets:
+                    cleaned_obj = re.sub(r"^(?:the|an?)\s+", "", obj_head, flags=re.IGNORECASE).strip()
+                    if cleaned_obj:
+                        link_targets = [cleaned_obj]
+                matched_structured = True
+                for target_ent in link_targets:
+                    if not subj_surface or not target_ent or len(target_ent) > 120:
+                        continue
+                    if _normalize_subject(subj_surface) in _STOP_WORDS:
+                        continue
+                    link_pol, link_scoped = _link_clause_polarity(clause_no_dot, target_ent)
+                    val_norm = _normalize_value(target_ent)
+                    key = (
+                        _normalize_subject(subj_surface),
+                        pred_norm,
+                        val_norm,
+                        1 if link_pol > 0 else -1,
+                    )
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        claims.append(
+                            ClaimTriple(
+                                subject=subj_surface,
+                                predicate=pred_norm,
+                                value=target_ent,
+                                polarity=link_pol,
+                                doc_id=doc.doc_id,
+                                span=seg[:240],
+                                confidence=confidence,
+                                is_authoritative=is_authoritative and link_pol > 0.0,
+                                published_date=doc_date_iso,
+                                published_ord=doc_date_ord,
+                                date_granularity=doc_date_gran,
+                                is_provisional=is_provisional,
+                                is_superseding=is_superseding and link_pol > 0.0,
+                                is_deprecated=is_deprecated,
+                                is_body_reinforced=_is_body_reinforced(subj_surface, target_ent),
+                                is_scoped_negation=link_scoped,
+                                referenced_values=_ref_vals_for(pred_norm, val_norm),
+                            )
+                        )
+                break
+
+            # W4 & Z7: Reject non-readings (ranges/bounds/targets/deltas) and handle transitions & tolerances
             if mode in {"pred_of_subj", "subj_pred_val", "subj_pred_val_colon"}:
-                ft_m = _FROM_TO_SPAN_RE.search(val_surface)
-                if ft_m is not None:
-                    val_surface = ft_m.group("new").strip()
+                if _is_non_reading_clause(main_clause):
+                    matched_structured = True
+                    break
+                tol_m = _TOLERANCE_RE.search(val_surface)
+                trans_val = _extract_transition_target(main_clause)
+                if tol_m is not None:
+                    c_v, u_v = tol_m.group("center"), tol_m.group("unit")
+                    val_surface = f"{c_v}{u_v}" if u_v == "%" else f"{c_v} {u_v}"
+                elif trans_val is not None:
+                    val_surface = trans_val
                 elif pred_norm in _DEV_METRIC_UNIT_MAP and pred_norm != "year":
-                    m_lead = _MEASURE_WITH_UNIT_RE.match(val_surface)
-                    if m_lead is not None:
-                        val_surface = _format_measure_match(m_lead)
+                    # Strip parenthetical "(was 40 ms)" and trailing comma clause (", up from 88%"),
+                    # while rejecting ambiguous multi-value spans in the same sub-clause (e.g. p50 and p99).
+                    cleaned_vs = re.sub(r"\(\s*(?:was|formerly|previously)\b[^)]*\)", " ", val_surface, flags=re.IGNORECASE)
+                    lead_sub = cleaned_vs.split(",", 1)[0]
+                    all_ms = list(_MEASURE_WITH_UNIT_RE.finditer(lead_sub))
+                    if len(all_ms) > 1:
+                        matched_structured = True
+                        break
+                    if len(all_ms) == 1:
+                        val_surface = _format_measure_match(all_ms[0])
                 elif pred_norm == "year":
                     y_lead = _YEAR_VAL_RE.match(val_surface)
                     if y_lead is not None:
                         val_surface = y_lead.group(1)
-            elif mode in {"fixed:uses", "fixed:operates_on", "fixed:depends_on", "fixed:connects_to"}:
-                trimmed = _TRAILING_PREP_RE.sub("", val_surface).strip()
-                if trimmed:
-                    val_surface = trimmed
 
             if not subj_surface or not pred_norm or not val_surface:
                 continue
@@ -922,33 +1298,36 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 subj_surface, pred_raw, val_surface = agnostic
                 pred_norm = _normalize_predicate(pred_raw)
                 val_norm = _normalize_value(val_surface)
+                if pred_norm in _LINK_PREDICATES:
+                    eff_pol, eff_scoped = _link_clause_polarity(clause_no_dot, val_surface)
+                else:
+                    eff_pol, eff_scoped = polarity, False
                 key = (
                     _normalize_subject(subj_surface),
                     pred_norm,
                     val_norm,
-                    1 if polarity > 0 else -1,
+                    1 if eff_pol > 0 else -1,
                 )
                 if key[0] and key[1] and key[2] and key not in seen_keys:
                     seen_keys.add(key)
-                    body_reinf = _is_body_reinforced(subj_surface, val_surface)
-                    link_conf = confidence if (pred_norm != "linked_to" or body_reinf) else 0.45
                     claims.append(
                         ClaimTriple(
                             subject=subj_surface,
                             predicate=pred_norm,
                             value=val_surface,
-                            polarity=polarity,
+                            polarity=eff_pol,
                             doc_id=doc.doc_id,
                             span=seg[:240],
-                            confidence=link_conf,
-                            is_authoritative=is_authoritative,
+                            confidence=confidence,
+                            is_authoritative=is_authoritative and eff_pol > 0.0,
                             published_date=doc_date_iso,
                             published_ord=doc_date_ord,
                             date_granularity=doc_date_gran,
                             is_provisional=is_provisional,
-                            is_superseding=is_superseding,
+                            is_superseding=is_superseding and eff_pol > 0.0,
                             is_deprecated=is_deprecated,
-                            is_body_reinforced=body_reinf,
+                            is_body_reinforced=_is_body_reinforced(subj_surface, val_surface),
+                            is_scoped_negation=eff_scoped,
                             referenced_values=_ref_vals_for(pred_norm, val_norm),
                         )
                     )
@@ -968,18 +1347,23 @@ def _hash_unit_vector(val_norm: str, dim: int = 8) -> np.ndarray:
 
 
 def _distinct_doc_vertices(group: list[ClaimTriple]) -> list[ClaimTriple]:
-    """Select one canonical representative claim per distinct document in deterministic order."""
-    by_doc: dict[str, ClaimTriple] = {}
+    """Select one canonical representative claim per distinct ``(doc_id, val_norm, polarity)`` vertex.
+
+    Preserves within-file contradictions (two different values for the same subject+predicate in
+    one file yield two vertices) while deduplicating repeated mentions of the same value in a file (Z11).
+    """
+    by_key: dict[tuple[str, str, int], ClaimTriple] = {}
     for c in group:
-        prev = by_doc.get(c.doc_id)
+        v_key = (c.doc_id, _normalize_value(c.value), 1 if c.polarity >= 0 else -1)
+        prev = by_key.get(v_key)
         if prev is None:
-            by_doc[c.doc_id] = c
+            by_key[v_key] = c
             continue
         cur_rank = (1 if c.is_authoritative else 0, 1 if c.polarity > 0 else 0, c.confidence)
         prev_rank = (1 if prev.is_authoritative else 0, 1 if prev.polarity > 0 else 0, prev.confidence)
         if cur_rank > prev_rank:
-            by_doc[c.doc_id] = c
-    return [by_doc[doc_id] for doc_id in sorted(by_doc.keys())]
+            by_key[v_key] = c
+    return [by_key[k] for k in sorted(by_key.keys())]
 
 
 def _fiber_vectors_for_vertices(vertices: list[ClaimTriple]) -> list[np.ndarray]:
@@ -1213,8 +1597,8 @@ class SheafConsistencyAuditor:
         grouped = self._group_claims(claims)
         total_energy = 0.0
         for (_, pred_norm), group in grouped.items():
-            # X9: Skip undirected links identically to analyze() so energy == 0 when 0 contradictions
-            if pred_norm == "linked_to":
+            # Z9: A system may use several components, so link predicates never contradict across targets
+            if pred_norm in _LINK_PREDICATES:
                 continue
             active = self._non_superseded(group, prefer_latest=prefer_latest)
             total_energy += _group_coboundary_energy(active)
@@ -1225,13 +1609,13 @@ class SheafConsistencyAuditor:
         claims: list[ClaimTriple],
         prefer_latest: bool = False,
     ) -> list[ContradictionWitness]:
-        """Return all algebraically detected ``H^1`` contradiction witnesses across distinct documents."""
+        """Return all algebraically detected ``H^1`` contradiction witnesses across distinct assertions."""
         grouped = self._group_claims(claims)
         witnesses: list[ContradictionWitness] = []
 
         for (subj_norm, pred_norm), group in sorted(grouped.items()):
-            # Undirected architecture links can legitimately have degree >= 2 (e.g. multi-hop chains)
-            if pred_norm == "linked_to":
+            # Z9: Architecture link predicates (uses, relies_on, linked_to, etc.) can legitimately have degree >= 2
+            if pred_norm in _LINK_PREDICATES:
                 continue
             vertices = _distinct_doc_vertices(group)
             if len(vertices) <= 1:
@@ -1677,7 +2061,9 @@ class ActiveCorpusExplorer:
 
 
 def _chunk_text_words(text: str, chunk_words: int) -> list[str]:
-    """Split long text cleanly into chunks of at most ``chunk_words`` words."""
+    """Split long text cleanly into chunks of at most ``chunk_words`` words while preserving
+    Markdown line structure (headings, bullets, tables) inside long paragraphs (Round-6 Z11).
+    """
     stripped = text.strip()
     if not stripped:
         return []
@@ -1697,8 +2083,36 @@ def _chunk_text_words(text: str, chunk_words: int) -> list[str]:
                 chunks.append("\n\n".join(buf))
                 buf = []
                 buf_words = 0
-            for start in range(0, len(p_words), chunk_words):
-                chunks.append(" ".join(p_words[start : start + chunk_words]))
+            # Z11: Preserve line breaks (e.g. 70-item Markdown bullet lists) when splitting a long block
+            lines = [ln for ln in para.splitlines() if ln.strip()]
+            if len(lines) > 1:
+                cur_heading = ""
+                line_buf: list[str] = []
+                line_wc = 0
+                for ln in lines:
+                    if _MD_HEADING_RE.match(ln.strip()):
+                        cur_heading = ln.strip()
+                    lw = len(ln.split())
+                    if line_buf and line_wc + lw > chunk_words:
+                        chunks.append("\n".join(line_buf))
+                        line_buf = [cur_heading] if (cur_heading and not _MD_HEADING_RE.match(ln.strip())) else []
+                        line_wc = len(cur_heading.split()) if line_buf else 0
+                    if lw > chunk_words:
+                        if line_buf:
+                            chunks.append("\n".join(line_buf))
+                            line_buf = []
+                            line_wc = 0
+                        w_toks = ln.split()
+                        for start in range(0, len(w_toks), chunk_words):
+                            chunks.append(" ".join(w_toks[start : start + chunk_words]))
+                    else:
+                        line_buf.append(ln)
+                        line_wc += lw
+                if line_buf:
+                    chunks.append("\n".join(line_buf))
+            else:
+                for start in range(0, len(p_words), chunk_words):
+                    chunks.append(" ".join(p_words[start : start + chunk_words]))
         elif buf_words + len(p_words) > chunk_words:
             chunks.append("\n\n".join(buf))
             buf = [para]
@@ -1746,7 +2160,8 @@ def _doc_from_record(
     for idx, chunk in enumerate(chunks):
         raw_cid = base_id if len(chunks) == 1 else f"{base_id}#c{idx}"
         cid = _unique_doc_id(raw_cid, seen_ids)
-        tokens = int(rec["tokens"]) if (len(chunks) == 1 and "tokens" in rec) else max(1, len(chunk.split()))
+        # Z11: Always compute positive token count directly from text (never trust untrusted 'tokens' fields)
+        tokens = max(1, len(chunk.split()))
         out.append(
             Document(
                 doc_id=cid,
@@ -1760,11 +2175,26 @@ def _doc_from_record(
     return out
 
 
+def _is_within_allowed_roots(path: pathlib.Path, allowed_roots: list[pathlib.Path] | None) -> bool:
+    if allowed_roots is None:
+        return True
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return False
+    return any(resolved == rt or rt in resolved.parents for rt in allowed_roots)
+
+
 def load_documents_from_paths(
     paths: list[str | pathlib.Path],
     chunk_words: int = 180,
+    allowed_roots: list[pathlib.Path] | None = None,
 ) -> list[Document]:
-    """Load and chunk documents from ``.md``, ``.txt``, ``.json``, ``.jsonl``, ``.py``, and ``.pdf`` paths."""
+    """Load and chunk documents from ``.md``, ``.txt``, ``.json``, ``.jsonl``, ``.py``, and ``.pdf`` paths.
+
+    Enforces ``allowed_roots`` on every expanded file (blocking symlink escapes, Round-6 Z5) and
+    skips malformed JSON/JSONL records with warnings rather than crashing (Round-6 Z11).
+    """
     supported = {".md", ".txt", ".json", ".jsonl", ".py", ".pdf"}
     file_entries: list[tuple[pathlib.Path, str]] = []
     multiple_roots = len(paths) > 1
@@ -1773,9 +2203,19 @@ def load_documents_from_paths(
         p = pathlib.Path(raw_path)
         if not p.exists():
             raise FileNotFoundError(f"Path does not exist: {p}")
+        if not _is_within_allowed_roots(p, allowed_roots):
+            raise PermissionError(f"Path outside allowed roots: {p}")
         if p.is_dir():
             for child in sorted(p.rglob("*")):
                 if child.is_file() and child.suffix.lower() in supported:
+                    # Z5: Resolve every expanded file to block symlinks pointing outside allowed_roots!
+                    if not _is_within_allowed_roots(child, allowed_roots):
+                        warnings.warn(
+                            f"Skipping file escaping allowed roots: {child}",
+                            RuntimeWarning,
+                            stacklevel=2,
+                        )
+                        continue
                     rel = child.relative_to(p).as_posix()
                     rel_id = f"{p.name}/{rel}" if multiple_roots else rel
                     file_entries.append((child, rel_id))
@@ -1793,7 +2233,11 @@ def load_documents_from_paths(
         rel_stem = str(pathlib.PurePosixPath(rel_id).with_suffix(""))
 
         if suffix == ".json":
-            payload = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+            try:
+                payload = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+            except (json.JSONDecodeError, OSError) as exc:
+                warnings.warn(f"Skipping malformed JSON file {fp}: {exc}", RuntimeWarning, stacklevel=2)
+                continue
             if isinstance(payload, list):
                 for idx, item in enumerate(payload):
                     if isinstance(item, dict):
@@ -1803,11 +2247,24 @@ def load_documents_from_paths(
             continue
 
         if suffix == ".jsonl":
-            for idx, line in enumerate(fp.read_text(encoding="utf-8", errors="replace").splitlines()):
+            try:
+                raw_lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as exc:
+                warnings.warn(f"Skipping unreadable JSONL file {fp}: {exc}", RuntimeWarning, stacklevel=2)
+                continue
+            for idx, line in enumerate(raw_lines):
                 line_s = line.strip()
                 if not line_s:
                     continue
-                item = json.loads(line_s)
+                try:
+                    item = json.loads(line_s)
+                except json.JSONDecodeError as exc:
+                    warnings.warn(
+                        f"Skipping malformed JSONL line {idx + 1} in {fp}: {exc}",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
+                    continue
                 if isinstance(item, dict):
                     docs.extend(_doc_from_record(item, f"{rel_stem}_{idx}", max_words, seen_ids))
             continue

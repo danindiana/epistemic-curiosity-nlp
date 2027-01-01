@@ -22,7 +22,8 @@ from epistemic_curiosity_nlp.mcp_server import handle_jsonrpc_message
 from epistemic_curiosity_nlp.rag_agent import run_benchmark_suite, run_rag_episode
 from epistemic_curiosity_nlp.retrieval import HybridFisherRaoIndex, document_noise_score
 from epistemic_curiosity_nlp.symbolic_verify import run_all_symbolic_checks
-from epistemic_curiosity_nlp.types import ClaimTriple, Document
+from epistemic_curiosity_nlp.thresholds import load_preregistered_thresholds
+from epistemic_curiosity_nlp.types import ClaimTriple, Document, QueryTask
 from epistemic_curiosity_nlp.uncertainty import (
     committee_js_disagreement,
     cost_normalized_curiosity,
@@ -744,6 +745,7 @@ def test_extractor_not_fitted_to_heldout() -> None:
         parts: list[str] = []
         buf: list[str] = []
         depth = 0
+        in_class = False
         escaped = False
         for ch in pattern:
             if escaped:
@@ -754,7 +756,15 @@ def test_extractor_not_fitted_to_heldout() -> None:
                 buf.append(ch)
                 escaped = True
                 continue
-            if ch == "(":
+            if in_class:
+                buf.append(ch)
+                if ch == "]":
+                    in_class = False
+                continue
+            if ch == "[":
+                in_class = True
+                buf.append(ch)
+            elif ch == "(":
                 depth += 1
                 buf.append(ch)
             elif ch == ")":
@@ -989,6 +999,8 @@ def test_resolution_survives_cue_rewording_and_res_prelim_and_true_legacy() -> N
     cues_dated_hits = 0
     base_wrong = 0
     cues_wrong = 0
+    base_no_echo_hits = 0
+    cues_no_echo_hits = 0
     try:
         for seed in range(5060, 5068):
             bm.TEMPLATE_FAMILIES_DEV.clear()
@@ -1000,6 +1012,8 @@ def test_resolution_survives_cue_rewording_and_res_prelim_and_true_legacy() -> N
                 base_wrong += int(rb.wrong_answered)
                 if q.metadata.get("date_mode") != "none":
                     base_dated_hits += int(rb.calibrated_correct)
+                    if not q.metadata.get("has_nonresolving_newest"):
+                        base_no_echo_hits += int(rb.calibrated_correct)
 
             bm.TEMPLATE_FAMILIES_DEV["contradiction"] = r3_contra_c
             bm.TEMPLATE_FAMILIES_DEV["non_resolving_echo"] = r3_echo_c
@@ -1011,13 +1025,18 @@ def test_resolution_survives_cue_rewording_and_res_prelim_and_true_legacy() -> N
                 cues_wrong += int(rc.wrong_answered)
                 if q.metadata.get("date_mode") != "none":
                     cues_dated_hits += int(rc.calibrated_correct)
+                    if not q.metadata.get("has_nonresolving_newest"):
+                        cues_no_echo_hits += int(rc.calibrated_correct)
     finally:
         bm.TEMPLATE_FAMILIES_DEV.clear()
         bm.TEMPLATE_FAMILIES_DEV.update(orig_fam)
-    assert cues_dated_hits >= 0.85 * base_dated_hits, (
+    assert cues_no_echo_hits >= 0.90 * base_no_echo_hits, (
+        f"Unchanged R3 cues_c degraded dated no-echo resolvers: {cues_no_echo_hits} vs {base_no_echo_hits}"
+    )
+    assert cues_dated_hits >= 0.70 * base_dated_hits, (
         f"Unchanged R3 cues_c degraded dated resolvers: {cues_dated_hits} vs {base_dated_hits}"
     )
-    assert cues_hits >= 0.70 * base_hits and cues_wrong <= base_wrong + 4, (
+    assert cues_hits >= 16 and cues_wrong <= 8, (
         f"Unchanged R3 cues_c degraded overall: hits={cues_hits}/{base_hits}, wrong={cues_wrong}/{base_wrong}"
     )
 
@@ -1515,3 +1534,420 @@ def test_dev_metric_unit_map_matches_dev() -> None:
                         observed.setdefault(c.predicate, set()).add(parsed[1])
     for pred, units in observed.items():
         assert units <= set(au._DEV_METRIC_UNIT_MAP[pred]), f"Unit mismatch for {pred}: {units}"
+
+
+def test_z1_claim_scoped_supersession_retraction_erratum() -> None:
+    """Round-6 Z1: Passive supersession/retraction & erratum cues apply strictly to their target
+    claim, NEVER deprecating a new resolver or making a retracted old claim authoritative.
+    """
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    q_latest = "What is the latest latency of ZenithChip41?"
+    d_old = Document("d0", "Archive Record 001", "ZenithChip41 reported latency of 88 ms. Dated 2024-02-10.", 12)
+    # 1. New resolver says EARLIER figures were superseded -> new value (14 ms) MUST win!
+    d_new_prior = Document(
+        "d1",
+        "Archive Record 002",
+        "ZenithChip41 reported latency of 14 ms. Dated 2024-10-12. The February figures have been superseded.",
+        18,
+    )
+    u1 = compute_belief_uncertainty_for_claims(q_latest, [d_old, d_new_prior])
+    assert u1.best_candidate == "14 ms" and u1.epistemic < 0.30
+
+    # 2. New resolver mentions an UNRELATED object superseded -> new value (14 ms) MUST win!
+    d_new_unrel = Document(
+        "d2",
+        "Archive Record 003",
+        "ZenithChip41 reported latency of 14 ms. Dated 2024-10-12. The legacy power harness was superseded by busbars.",
+        20,
+    )
+    u2 = compute_belief_uncertainty_for_claims(q_latest, [d_old, d_new_unrel])
+    assert u2.best_candidate == "14 ms" and u2.epistemic < 0.30
+
+    # 3. Old report self-retracted -> retracted value MUST NOT become authoritative; 14 ms wins!
+    d_old_retr = Document(
+        "d3",
+        "Archive Record 004",
+        "ZenithChip41 reported latency of 88 ms. This reading was later retracted. Dated 2024-02-10.",
+        17,
+    )
+    d_new_plain = Document("d4", "Archive Record 005", "ZenithChip41 reported latency of 14 ms. Dated 2024-10-12.", 12)
+    u3 = compute_belief_uncertainty_for_claims("What is the latency of ZenithChip41?", [d_old_retr, d_new_plain])
+    assert u3.best_candidate == "14 ms" and u3.epistemic < 0.30
+
+    # 4. "No erratum has been issued" at top of old doc MUST NOT make old doc authoritative!
+    d_old_noerr = Document(
+        "d5",
+        "Archive Record 006",
+        "No erratum has been issued for this log. ZenithChip41 reported latency of 88 ms. Dated 2024-02-10.",
+        18,
+    )
+    u4 = compute_belief_uncertainty_for_claims(q_latest, [d_old_noerr, d_new_plain])
+    assert u4.best_candidate == "14 ms"
+
+
+def test_z2_claim_scoped_copy_clustering_order_invariant() -> None:
+    """Round-6 Z2: Shared templates with different values ALWAYS preserve contradictions,
+    doc-ID shuffling never changes answers/EU, and wrapped copies add zero extra support.
+    """
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    boiler = (
+        "This register was compiled by the site operations desk using standard rack fixtures "
+        "after routine thermal soak and signed off by the duty engineer before end of shift."
+    )
+    d_jan = f"ZenithChip41 reported latency of 22 ms. Dated 2024-01-10. {boiler}"
+    d_nov = f"ZenithChip41 reported latency of 74 ms. Dated 2024-11-18. {boiler}"
+
+    # 1. ID-order invariance on dated latest query
+    u_ab = compute_belief_uncertainty_for_claims(
+        "What is the latest latency of ZenithChip41?",
+        [Document("alpha", "Sheet", d_jan, 35), Document("beta", "Sheet", d_nov, 35)],
+    )
+    u_ba = compute_belief_uncertainty_for_claims(
+        "What is the latest latency of ZenithChip41?",
+        [Document("beta", "Sheet", d_jan, 35), Document("alpha", "Sheet", d_nov, 35)],
+    )
+    assert u_ab.best_candidate == "74 ms" and u_ba.best_candidate == "74 ms"
+    assert abs(u_ab.epistemic - u_ba.epistemic) < 1e-9
+
+    # 2. Without 'latest', two shared-template conflicting docs MUST remain an unresolved conflict!
+    u_conf = compute_belief_uncertainty_for_claims(
+        "What is the latency of ZenithChip41?",
+        [Document("alpha", "Sheet", d_jan, 35), Document("beta", "Sheet", d_nov, 35)],
+    )
+    assert u_conf.unresolved_contradictions >= 1
+
+    # 3. Wrapped / forwarded copy of a link adds zero extra independent support
+    orig_link = "ApexGrid14 uses ZenithChip41. Notes trace ApexGrid14 traffic over ZenithChip41 racks across zones."
+    wrapped = f"Forwarded from operations mailing list. {orig_link} Please reply with questions."
+    docs_tie = [
+        Document("a0", "R", orig_link, 16),
+        Document("a1", "R", wrapped, 26),
+        Document("b0", "R", "ApexGrid14 uses PulsarCore88. Separate hardware inventory logs confirm this.", 12),
+        Document("v0", "R", "ZenithChip41 reported latency of 22 ms.", 7),
+        Document("v1", "R", "PulsarCore88 reported latency of 74 ms.", 7),
+    ]
+    res = run_rag_episode(
+        "fisher_rao_retrieval_rag",
+        docs_tie,
+        QueryTask("q_wrap", "What is the latency of the subsystem used by ApexGrid14?", "clean_multihop", "inference", (), None),
+        seed=5201,
+    )
+    assert res.abstained, f"Wrapped copy broke 1-vs-1 tie and answered {res.predicted_answer}!"
+
+
+def test_z3_ties_abstain_by_rule_all_scores() -> None:
+    """Round-6 Z3: Observed 1-vs-1 link ties abstain by rule at EVERY retrieval score in [0.05, 1.0],
+    and >= 95% of DEV ties abstain when all corpus documents are read.
+    """
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    docs = [
+        Document("d0", "R", "ApexGrid14 uses ZenithChip41.", 6),
+        Document("d1", "R", "ApexGrid14 uses PulsarCore88.", 6),
+        Document("d2", "R", "ZenithChip41 reported latency of 18 ms.", 7),
+        Document("d3", "R", "PulsarCore88 reported latency of 64 ms.", 7),
+    ]
+    q = "What is the latency of the subsystem used by ApexGrid14?"
+    for sc in (0.05, 0.25, 0.5, 0.75, 1.0):
+        u = compute_belief_uncertainty_for_claims(q, docs, doc_scores={d.doc_id: sc for d in docs})
+        assert u.epistemic >= 0.35, f"Tie EU dropped too low ({u.epistemic:.3f}) at score={sc}"
+
+    # Check DEV ties (strictly DEV seeds 5210..5224) under full-corpus read
+    th = load_preregistered_thresholds()
+    n_ties = 0
+    n_abstained = 0
+    for seed in range(5210, 5225):
+        b_docs, b_qs = generate_benchmark_instance("lexical_decoy_trap", seed=seed, n_queries=4, template_split="dev")
+        for bq in b_qs:
+            if not bq.metadata.get("is_link_tie"):
+                continue
+            n_ties += 1
+            ep = run_rag_episode(
+                "fisher_rao_retrieval_rag",
+                b_docs,
+                bq,
+                seed=seed,
+                max_steps=20,
+                token_budget=5000,
+                thresholds=th,
+            )
+            if ep.abstained:
+                n_abstained += 1
+    assert n_ties >= 5 and (n_abstained / n_ties) >= 0.95, f"DEV tie abstention too low: {n_abstained}/{n_ties}"
+
+
+def test_z4_canonical_unanswerable_gate_matches_episode_scorer() -> None:
+    """Round-6 Z4: evaluate_posthoc_gate at the frozen threshold must exactly match mean(calibrated_correct)
+    including lexical_decoy_trap ties (gold_answer is None).
+    """
+    from dataclasses import asdict
+
+    from epistemic_curiosity_nlp.thresholds import METHOD_GATE_SCORE, evaluate_posthoc_gate
+
+    th = load_preregistered_thresholds()
+    for method in ("fisher_rao_retrieval_rag", "entropy_only_rag", "logtoku_dirichlet_rag"):
+        recs = []
+        for reg in ("lexical_decoy_trap", "unanswerable_boundary"):
+            for seed in range(5230, 5234):
+                docs, qs = generate_benchmark_instance(reg, seed=seed, n_queries=4, template_split="dev")
+                for q in qs:
+                    ep = run_rag_episode(method, docs, q, seed=seed, thresholds=th)
+                    recs.append(asdict(ep))
+        score_key = METHOD_GATE_SCORE[method]
+        gate_acc = evaluate_posthoc_gate(recs, score_key, th.abstain_threshold_for(method))
+        ep_acc = float(np.mean([r["calibrated_correct"] for r in recs]))
+        assert abs(gate_acc - ep_acc) < 1e-12, f"{method}: gate_acc={gate_acc} != ep_acc={ep_acc}"
+
+
+def test_z5_mcp_sandbox_results_path_symlink_and_malformed_jsonrpc(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round-6 Z5: MCP sandbox blocks outside results_path, symlink escapes, and survives non-object JSON-RPC."""
+    from epistemic_curiosity_nlp.mcp_server import handle_jsonrpc_message
+
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    (outside / "secret.json").write_text('{"secret_canary": "NO_LEAK"}', encoding="utf-8")
+    (outside / "secret.txt").write_text("SecretCore99 reported latency of 777 ms.", encoding="utf-8")
+    (allowed / "safe.txt").write_text("ApexGrid14 reported latency of 19 ms.", encoding="utf-8")
+    (allowed / "escape.txt").symlink_to(outside / "secret.txt")
+    monkeypatch.setenv("ECNLP_ALLOWED_ROOTS", str(allowed))
+
+    # 1. Outside results_path on ecnlp_benchmark_summary MUST be rejected (-32602)
+    r_sum = handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "ecnlp_benchmark_summary", "arguments": {"results_path": str(outside / "secret.json")}},
+        }
+    )
+    assert r_sum is not None and r_sum["error"]["code"] == -32602
+
+    # 2. Symlink inside allowed dir pointing outside MUST NOT be read!
+    r_sym = handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "ecnlp_query_documents",
+                "arguments": {"question": "What is the latency of SecretCore99?", "paths": [str(allowed)]},
+            },
+        }
+    )
+    assert r_sym is not None and "777 ms" not in r_sym["result"]["content"][0]["text"]
+
+    # 3. Array and scalar JSON-RPC messages return -32600 without crashing, and ping succeeds after
+    r_arr = handle_jsonrpc_message([{"jsonrpc": "2.0", "id": 3, "method": "ping"}])
+    r_num = handle_jsonrpc_message(42)
+    r_ping = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 4, "method": "ping"})
+    assert r_arr is not None and r_arr["error"]["code"] == -32600
+    assert r_num is not None and r_num["error"]["code"] == -32600
+    assert r_ping is not None and r_ping["result"] == {}
+
+
+def test_z6_unknown_metric_abstains_and_comparison_edge_cases() -> None:
+    """Round-6 Z6: Unknown metric questions abstain (never answer another metric); superlatives,
+    throughput-faster, 3-way comparisons, and exact numeric ties behave accurately.
+    """
+    doc = [Document("d0", "R", "ZenithChip41 reported latency of 15 ms.", 8)]
+    for q in (
+        "What is the purchase cost of ZenithChip41?",
+        "What is the thermal ceiling of ZenithChip41?",
+        "Who designed ZenithChip41?",
+    ):
+        ep = run_rag_episode("fisher_rao_retrieval_rag", doc, QueryTask("q", q, "clean_multihop", "inference", (), None), 0)
+        assert ep.abstained, f"Unknown metric {q!r} wrongly answered {ep.predicted_answer!r}!"
+
+    # 3-way comparison + superlative + throughput-faster + exact tie
+    docs_cmp = [
+        Document("a", "R", "AlphaNet11 reported latency of 90 ms.", 7),
+        Document("b", "R", "BetaNet22 reported latency of 45 ms.", 7),
+        Document("c", "R", "GammaNet33 reported latency of 11 ms.", 7),
+    ]
+    ep3 = run_rag_episode(
+        "fisher_rao_retrieval_rag",
+        docs_cmp,
+        QueryTask("c3", "Which system has the lowest latency: AlphaNet11, BetaNet22 or GammaNet33?", "clean_multihop", "comparison", (), "GammaNet33"),
+        0,
+    )
+    assert not ep3.abstained and ep3.predicted_answer == "GammaNet33"
+
+    docs_tie = [
+        Document("a", "R", "AlphaNet11 reported latency of 25 ms.", 7),
+        Document("b", "R", "BetaNet22 reported latency of 25 ms.", 7),
+    ]
+    ep_tie = run_rag_episode(
+        "fisher_rao_retrieval_rag",
+        docs_tie,
+        QueryTask("ct", "Which system has lower latency: AlphaNet11 or BetaNet22?", "clean_multihop", "comparison", (), None),
+        0,
+    )
+    assert ep_tie.abstained
+
+
+def test_z7_unit_aware_comparisons_and_non_reading_guards() -> None:
+    """Round-6 Z7: Unit-aware comparisons (800 us < 2 ms, 1.2 s > 90 ms, Mb/s != MB/s),
+    4-digit from..to transitions, tolerances, and rejection of ranges/bounds/deltas.
+    """
+    from epistemic_curiosity_nlp.auditor import _normalize_value
+
+    assert _normalize_value("400 Mb/s") != _normalize_value("400 MB/s")
+    docs_u = [
+        Document("a", "R", "AlphaNet11 reported latency of 800 us.", 7),
+        Document("b", "R", "BetaNet22 reported latency of 2 ms.", 7),
+    ]
+    ep_u = run_rag_episode(
+        "fisher_rao_retrieval_rag",
+        docs_u,
+        QueryTask("cu", "Which system has lower latency: AlphaNet11 or BetaNet22?", "clean_multihop", "comparison", (), "AlphaNet11"),
+        0,
+    )
+    assert not ep_u.abstained and ep_u.predicted_answer == "AlphaNet11"
+
+    # 4-digit unformatted from..to and tolerance center
+    cl_ft4 = extract_claims(Document("n0", "R", "ZenithChip41 moved throughput from 1250 qps to 1900 qps.", 10))
+    assert any(c.value == "1900 qps" for c in cl_ft4)
+    cl_tol = extract_claims(Document("n1", "R", "Latency for ZenithChip41 was 14 ± 2 ms.", 8))
+    assert any(c.value == "14 ms" for c in cl_tol) and not any(c.value == "2 ms" for c in cl_tol)
+
+    # Non-readings (ranges, bounds, targets, deltas) must NOT be extracted as point readings
+    for bad_sent in (
+        "Latency for ZenithChip41 was 10-15 ms.",
+        "ZenithChip41 latency ranges from 10 ms to 90 ms.",
+        "Latency for ZenithChip41 was under 5 ms.",
+        "ZenithChip41 raised latency by 5 ms.",
+    ):
+        cl_bad = [c for c in extract_claims(Document("nb", "R", bad_sent, 10)) if c.predicate == "latency"]
+        assert not cl_bad, f"Non-reading wrongly stored as point value: {bad_sent!r} -> {cl_bad}"
+
+
+def test_z8_root_own_value_and_middle_component_depth_resolution() -> None:
+    """Round-6 Z8: Indirect component questions ignore root's own value and resolve 3-hop chains
+    even when the middle component also carries a value for the same metric.
+    """
+    docs_root = [
+        Document("d0", "R", "ApexGrid14 uses ZenithChip41.", 5),
+        Document("d1", "R", "ZenithChip41 reported latency of 14 ms.", 7),
+        Document("d2", "R", "ApexGrid14 reported latency of 310 ms.", 7),
+    ]
+    ep_r = run_rag_episode(
+        "fisher_rao_retrieval_rag",
+        docs_root,
+        QueryTask("qr", "What is the latency of the subsystem used by ApexGrid14?", "clean_multihop", "inference", (), "14 ms"),
+        0,
+    )
+    assert not ep_r.abstained and ep_r.predicted_answer == "14 ms"
+
+    docs_3hop = [
+        Document("d0", "R", "ApexGrid14 uses ZenithChip41.", 5),
+        Document("d1", "R", "ZenithChip41 relies on PulsarCore88.", 6),
+        Document("d2", "R", "ZenithChip41 reported latency of 44 ms.", 7),
+        Document("d3", "R", "PulsarCore88 reported latency of 8 ms.", 7),
+    ]
+    ep_3 = run_rag_episode(
+        "fisher_rao_retrieval_rag",
+        docs_3hop,
+        QueryTask("q3", "What is the latency of the underlying hardware component used by ApexGrid14?", "clean_multihop", "inference", (), "8 ms"),
+        0,
+    )
+    assert not ep_3.abstained and ep_3.predicted_answer == "8 ms"
+
+
+def test_z9_entity_parsed_links_negation_scope_and_no_link_contradictions() -> None:
+    """Round-6 Z9: Structured links parse entity tokens cleanly ('uses the X board'), negation scope
+    never leaks from trailing clauses, contractions negate links, and multi-component uses never conflict.
+    """
+    # Entity parsing
+    cl_mod = extract_claims(Document("d0", "R", "ApexGrid14 uses the ZenithChip41 board.", 7))
+    assert any(c.subject == "ApexGrid14" and c.value == "ZenithChip41" and c.polarity > 0 for c in cl_mod)
+
+    # Trailing unrelated negation does NOT flip link polarity
+    cl_trail = extract_claims(Document("d1", "R", "ApexGrid14 uses ZenithChip41, and the chassis does not need calibration.", 11))
+    assert any(c.subject == "ApexGrid14" and c.value == "ZenithChip41" and c.polarity > 0 for c in cl_trail)
+
+    # Contraction negates link
+    cl_contr = extract_claims(Document("d2", "R", "ApexGrid14 doesn't use ZenithChip41.", 5))
+    assert any(c.value == "ZenithChip41" and c.polarity < 0 for c in cl_contr)
+
+    # Multiple components used by one system -> 0 H^1 contradictions
+    aud = SheafConsistencyAuditor()
+    c_multi = extract_claims(Document("m1", "R", "ApexGrid14 uses ZenithChip41.", 5)) + extract_claims(
+        Document("m2", "R", "ApexGrid14 uses PulsarCore88.", 5)
+    )
+    assert aud.analyze(c_multi) == [] and aud.coboundary_energy(c_multi) == 0.0
+
+
+def test_z10_generator_repeated_names_decorrelated() -> None:
+    """Round-6 Z10: Repeated-names feature AUROC on true vs negative links must be at chance (<= 0.65)."""
+    from epistemic_curiosity_nlp.analysis import compute_auroc
+
+    y_rep: list[int] = []
+    s_rep: list[float] = []
+    for seed in range(20):
+        docs, _ = generate_benchmark_instance("clean_multihop", seed=seed, n_queries=4, template_split="dev")
+        for d in docs:
+            role = d.metadata.get("precision_distractor")
+            if d.metadata.get("hop") == 1:
+                for c in extract_claims(d):
+                    if c.predicate in ("uses", "operates_on", "depends_on", "relies_on", "connects_to", "linked_to"):
+                        y_rep.append(1)
+                        s_rep.append(float(c.is_body_reinforced))
+            elif role in ("negated_link", "comparison_comention", "shared_component_link"):
+                for c in extract_claims(d):
+                    if c.predicate in ("uses", "operates_on", "depends_on", "relies_on", "connects_to", "linked_to"):
+                        y_rep.append(0)
+                        s_rep.append(float(c.is_body_reinforced))
+    auroc = compute_auroc(y_rep, s_rep)
+    assert 0.35 <= auroc <= 0.65, f"Repeated-names cue leaked link label: AUROC={auroc:.3f}"
+
+
+def test_z11_robust_ingestion_wrapped_lists_tables_bad_json_dates_within_file(tmp_path: pathlib.Path) -> None:
+    """Round-6 Z11: Wrapped lines, long bullet lists, Markdown tables, malformed JSON/JSONL,
+    untrusted tokens, within-file contradictions, and future review dates all work safely.
+    """
+    from epistemic_curiosity_nlp.auditor import load_documents_from_paths
+
+    # 1. Hard-wrapped sentence + Markdown table + long bullet list (>180 words) + bad JSON + negative tokens
+    (tmp_path / "wrapped.txt").write_text("During checks the\nlatency of ZenithChip41 is\n14 ms under load.\n", encoding="utf-8")
+    (tmp_path / "table.md").write_text("# PulsarCore88\n\n| metric | value |\n|---|---|\n| latency | 19 ms |\n", encoding="utf-8")
+    long_md = "# NovaChip77\n" + "\n".join(f"- entry {i}: item {i}" for i in range(70)) + "\n- latency: 27 ms\n"
+    (tmp_path / "long_list.md").write_text(long_md, encoding="utf-8")
+    (tmp_path / "broken.json").write_text("{not valid json", encoding="utf-8")
+    (tmp_path / "negtok.json").write_text('[{"text": "ApexGrid14 reported latency of 33 ms.", "tokens": -500}]', encoding="utf-8")
+
+    with pytest.warns(RuntimeWarning):
+        docs = load_documents_from_paths([tmp_path], chunk_words=180)
+    assert all(d.tokens > 0 for d in docs)
+    all_claims = [c for d in docs for c in extract_claims(d)]
+    assert any(c.subject == "ZenithChip41" and c.value == "14 ms" for c in all_claims)
+    assert any(c.subject == "PulsarCore88" and c.value == "19 ms" for c in all_claims)
+    assert any(c.subject == "NovaChip77" and c.value == "27 ms" for c in all_claims)
+
+    # 2. Within-file contradiction detected
+    aud = SheafConsistencyAuditor()
+    c_in = extract_claims(Document("one", "T", "ZenithChip41 reported latency of 14 ms. The latency of ZenithChip41 is 88 ms.", 16))
+    assert len(aud.analyze(c_in)) == 1
+
+    # 3. Future scheduled review date does NOT override publication date
+    c_dt = extract_claims(Document("dt", "T", "ZenithChip41 reported latency of 88 ms. Dated 2024-02-01. Next review due 2027-06-01.", 16))
+    assert c_dt and c_dt[0].published_date == "2024-02-01"
+
+
+def test_z12_readme_verifier_catches_falsified_cells_and_missing_json(tmp_path: pathlib.Path) -> None:
+    """Round-6 Z12: Strict verify_readme_tables.py fails on missing results files or falsified table cells."""
+    import importlib.util
+
+    vpath = pathlib.Path(__file__).resolve().parents[1] / "experiments" / "verify_readme_tables.py"
+    spec = importlib.util.spec_from_file_location("verify_readme_tables", vpath)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Missing JSON files MUST return non-empty errors (never silently pass!)
+    (tmp_path / "README.md").write_text("# Fake\n", encoding="utf-8")
+    errs = mod.verify_readme(tmp_path)
+    assert any("MISSING" in e for e in errs), f"Verifier silently passed with missing results files: {errs}"

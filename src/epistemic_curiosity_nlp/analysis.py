@@ -15,6 +15,7 @@ from epistemic_curiosity_nlp.benchmark import METHODS, PREREGISTERED_CONTRASTS, 
 from epistemic_curiosity_nlp.thresholds import (
     METHOD_GATE_SCORE,
     evaluate_posthoc_gate,
+    is_record_unanswerable,
     tune_single_threshold_on_dev,
 )
 from epistemic_curiosity_nlp.types import EpisodeResult
@@ -175,9 +176,10 @@ def compute_risk_coverage_aurc(
     scored: list[tuple[float, int]] = []
     for r in records:
         no_cand = r.get("best_candidate") is None
-        unc = float("inf") if no_cand else float(r.get(score_key, r.get("final_epistemic", 0.0)))
+        forced_tie = bool(r.get("forced_tie_abstain", False))
+        unc = float("inf") if (no_cand or forced_tie) else float(r.get(score_key, r.get("final_epistemic", 0.0)))
         # Error if answered: on unanswerable answering is always an error; on answerable error iff not gold
-        if r["regime"] == "unanswerable_boundary":
+        if is_record_unanswerable(r):
             err = 1
         else:
             ok = bool(r.get("candidate_matches_gold", r.get("exact_match", False)))
@@ -252,9 +254,10 @@ def compute_eu_vs_h_ablation(
         slot_diffs: dict[tuple[str, int], list[float]] = defaultdict(list)
         for r in h_m:
             no_cand = r.get("best_candidate") is None
-            ab_h = no_cand or (float(r["final_total_entropy"]) > t_h)
-            ab_eu = no_cand or (float(r["final_epistemic"]) > t_eu)
-            is_unans = r["regime"] == "unanswerable_boundary"
+            forced_tie = bool(r.get("forced_tie_abstain", False))
+            ab_h = no_cand or forced_tie or (float(r["final_total_entropy"]) > t_h)
+            ab_eu = no_cand or forced_tie or (float(r["final_epistemic"]) > t_eu)
+            is_unans = is_record_unanswerable(r)
             ok_h = ab_h if is_unans else ((not ab_h) and bool(r.get("candidate_matches_gold", False)))
             ok_eu = ab_eu if is_unans else ((not ab_eu) and bool(r.get("candidate_matches_gold", False)))
             q_meta = r.get("query_metadata") or {}
@@ -277,9 +280,10 @@ def compute_eu_vs_h_ablation(
             by_seed_slot: dict[tuple[int, tuple[str, int]], list[float]] = defaultdict(list)
             for r in h_m:
                 no_cand = r.get("best_candidate") is None
-                ab_h = no_cand or (float(r["final_total_entropy"]) > t_h)
-                ab_eu = no_cand or (float(r["final_epistemic"]) > t_eu)
-                is_unans = r["regime"] == "unanswerable_boundary"
+                forced_tie = bool(r.get("forced_tie_abstain", False))
+                ab_h = no_cand or forced_tie or (float(r["final_total_entropy"]) > t_h)
+                ab_eu = no_cand or forced_tie or (float(r["final_epistemic"]) > t_eu)
+                is_unans = is_record_unanswerable(r)
                 ok_h = ab_h if is_unans else ((not ab_h) and bool(r.get("candidate_matches_gold", False)))
                 ok_eu = ab_eu if is_unans else ((not ab_eu) and bool(r.get("candidate_matches_gold", False)))
                 q_meta = r.get("query_metadata") or {}
@@ -724,7 +728,7 @@ def summarize_benchmark(
             gate_score_key = "final_epistemic"
         ab_auroc, ab_lo, ab_hi = _seed_bootstrap_auroc(
             bucket,
-            label_fn=lambda e: 1 if e["regime"] == "unanswerable_boundary" else 0,
+            label_fn=lambda e: 1 if is_record_unanswerable(e) else 0,
             score_fn=lambda e, k=gate_score_key: float(e.get(k, e["final_epistemic"])),
             filter_fn=None,
             n_boot=2000,
@@ -734,7 +738,7 @@ def summarize_benchmark(
         ov_summary["abstention_auroc_ci_low"] = ab_lo
         ov_summary["abstention_auroc_ci_high"] = ab_hi
 
-        # Round-2 Q2: Selective error AUROC STRICTLY over ANSWERED episodes (not abstained!).
+        # Round-2 Q2 & Round-6 Z4: Selective error AUROC STRICTLY over ANSWERED episodes.
         # Abstentions are NEVER counted as errors; returns None when undefined (0 wrong or 0 right).
         all_meth_eps = [e for eps in bucket.values() for e in eps]
         answered_eps = [e for e in all_meth_eps if not bool(e["abstained"])]
@@ -742,7 +746,7 @@ def summarize_benchmark(
         wrong_answerable = [
             e
             for e in answered_eps
-            if e["regime"] != "unanswerable_boundary" and not bool(e["exact_match"])
+            if (not is_record_unanswerable(e)) and not bool(e["exact_match"])
         ]
         ov_summary["n_answered"] = len(answered_eps)
         ov_summary["n_wrong_answered"] = len(wrong_answered)

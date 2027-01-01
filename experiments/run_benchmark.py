@@ -339,10 +339,11 @@ def main() -> None:
 
         frozen_th = PolicyThresholds(abstain_thresholds=abstain_map)
         prereg_payload = {
-            "protocol_version": "v0.6.0",
+            "protocol_version": "v0.7.0",
             "created_utc": started_utc,
             "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
             "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
+            "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
             "tuning_procedure": (
                 "Single unified dev-split optimizer applied identically to every gated policy: "
                 "on DEV seeds 0..N-1 (budget=1200), choose the median of the threshold plateau on "
@@ -499,7 +500,7 @@ def main() -> None:
     total_elapsed = round(time.perf_counter() - t0, 2)
 
     manifest = {
-        "protocol_version": "v0.6.0",
+        "protocol_version": "v0.7.0",
         "started_utc": started_utc,
         "finished_utc": finished_utc,
         "git": git_meta,
@@ -507,6 +508,7 @@ def main() -> None:
         "preregistration_sha256": frozen_th.prereg_sha256,
         "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
         "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
+        "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
         "seeds_per_split": args.seeds,
         "queries_per_seed": args.queries_per_seed,
         "methods": list(METHODS),

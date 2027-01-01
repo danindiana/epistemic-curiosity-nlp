@@ -27,17 +27,28 @@ class InvalidParamsError(ValueError):
     """Raised when an MCP tool receives invalid or missing arguments (-32602)."""
 
 
-def _validate_paths(raw_paths: Any) -> list[str]:
+def _get_allowed_roots() -> list[pathlib.Path] | None:
+    allowed_env = os.environ.get("ECNLP_ALLOWED_ROOTS", "").strip()
+    if not allowed_env:
+        return None
+    roots = [pathlib.Path(r).expanduser().resolve() for r in allowed_env.split(os.pathsep) if r.strip()]
+    return roots or None
+
+
+def _check_path_allowed(target: pathlib.Path, roots: list[pathlib.Path] | None, label: str) -> pathlib.Path:
+    resolved = target.expanduser().resolve()
+    if roots is not None and not any(resolved == rt or rt in resolved.parents for rt in roots):
+        raise InvalidParamsError(f"Path outside ECNLP_ALLOWED_ROOTS: {label}")
+    return resolved
+
+
+def _validate_paths(raw_paths: Any) -> tuple[list[str], list[pathlib.Path] | None]:
     if not isinstance(raw_paths, list) or not raw_paths or not all(isinstance(x, str) for x in raw_paths):
         raise InvalidParamsError("'paths' must be a non-empty list of path strings.")
-    allowed_env = os.environ.get("ECNLP_ALLOWED_ROOTS", "").strip()
-    if allowed_env:
-        roots = [pathlib.Path(r).expanduser().resolve() for r in allowed_env.split(os.pathsep) if r.strip()]
-        for rp in raw_paths:
-            resolved = pathlib.Path(rp).expanduser().resolve()
-            if not any(resolved == rt or rt in resolved.parents for rt in roots):
-                raise InvalidParamsError(f"Path outside ECNLP_ALLOWED_ROOTS: {rp}")
-    return list(raw_paths)
+    roots = _get_allowed_roots()
+    for rp in raw_paths:
+        _check_path_allowed(pathlib.Path(rp), roots, rp)
+    return list(raw_paths), roots
 
 TOOL_SPECS: list[dict[str, Any]] = [
     {
@@ -48,7 +59,18 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "File or directory paths to audit."},
                 "token_budget": {"type": "integer", "default": 2000},
-                "strategy": {"type": "string", "enum": ["c_q_active", "sequential", "random", "longest_first"], "default": "c_q_active"},
+                "strategy": {
+                    "type": "string",
+                    "enum": [
+                        "c_q_active",
+                        "tfidf_novelty",
+                        "longest_first",
+                        "sequential",
+                        "random",
+                        "shortest_first",
+                    ],
+                    "default": "c_q_active",
+                },
                 "seed": {"type": "integer", "default": 42},
             },
             "required": ["paths"],
@@ -110,8 +132,8 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "ecnlp_audit_documents":
         from epistemic_curiosity_nlp.auditor import ActiveCorpusExplorer, load_documents_from_paths
 
-        paths = _validate_paths(arguments.get("paths"))
-        docs = load_documents_from_paths(paths)
+        paths, roots = _validate_paths(arguments.get("paths"))
+        docs = load_documents_from_paths(paths, allowed_roots=roots)
         if not docs:
             return {"error": "No readable documents found in supplied paths."}
         explorer = ActiveCorpusExplorer(docs, seed=int(arguments.get("seed", 42)))
@@ -127,8 +149,8 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             load_documents_from_paths,
         )
 
-        paths = _validate_paths(arguments.get("paths"))
-        docs = load_documents_from_paths(paths)
+        paths, roots = _validate_paths(arguments.get("paths"))
+        docs = load_documents_from_paths(paths, allowed_roots=roots)
         claims = [c for d in docs for c in extract_claims(d)]
         auditor = SheafConsistencyAuditor()
         witnesses = [asdict(w) for w in auditor.analyze(claims)]
@@ -147,8 +169,8 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         question = arguments.get("question")
         if not isinstance(question, str) or not question.strip():
             raise InvalidParamsError("'question' must be a non-empty string.")
-        paths = _validate_paths(arguments.get("paths"))
-        docs = load_documents_from_paths(paths)
+        paths, roots = _validate_paths(arguments.get("paths"))
+        docs = load_documents_from_paths(paths, allowed_roots=roots)
         if not docs:
             return {"error": "No readable documents found in supplied paths."}
         task = QueryTask(
@@ -170,21 +192,31 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return asdict(res)
 
     if name == "ecnlp_benchmark_summary":
-        raw_p = str(arguments.get("results_path", "results/aggregated_summary.json"))
+        raw_p = arguments.get("results_path", "results/aggregated_summary.json")
+        if not isinstance(raw_p, str) or not raw_p.strip():
+            raise InvalidParamsError("'results_path' must be a non-empty path string.")
         p = pathlib.Path(raw_p)
         if not p.exists() and not p.is_absolute():
             alt = _REPO_ROOT / raw_p
             if alt.exists():
                 p = alt
-        if not p.exists():
-            return {"error": f"Results file not found: {p}"}
-        return json.loads(p.read_text(encoding="utf-8"))
+        roots = _get_allowed_roots()
+        resolved_p = _check_path_allowed(p, roots, raw_p)
+        if not resolved_p.exists():
+            return {"error": f"Results file not found: {resolved_p}"}
+        return json.loads(resolved_p.read_text(encoding="utf-8"))
 
     raise InvalidParamsError(f"Unknown MCP tool: {name}")
 
 
-def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
+def handle_jsonrpc_message(msg: Any) -> dict[str, Any] | None:
     """Process one JSON-RPC 2.0 MCP message and return a response dict (or None for notifications)."""
+    if not isinstance(msg, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: JSON-RPC message must be an object."},
+        }
     method = msg.get("method", "")
     if "id" not in msg or method == "notifications/initialized":
         return None
@@ -232,6 +264,11 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main() -> int:
+    if _get_allowed_roots() is None:
+        sys.stderr.write(
+            "Warning: ECNLP_ALLOWED_ROOTS is unset; MCP file tools can read any path accessible to this user.\n"
+        )
+        sys.stderr.flush()
     for line in sys.stdin:
         line = line.strip()
         if not line:

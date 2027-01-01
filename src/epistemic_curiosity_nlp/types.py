@@ -62,8 +62,9 @@ class ClaimTriple:
     date_granularity: int = 3  # 0=day, 1=month, 2=quarter, 3=none
     is_provisional: bool = False  # True if sentence indicates copied/unchecked echo without new test
     is_superseding: bool = False  # True if explicit active supersession/erratum claim
-    is_deprecated: bool = False  # True if passive 'was/has been superseded' marks this claim obsolete (W3)
-    is_body_reinforced: bool = False  # True if both link entities co-occur in surrounding doc body (W1d)
+    is_deprecated: bool = False  # True if self-referential passive deprecation marks this claim obsolete (Z1)
+    is_body_reinforced: bool = False  # Deprecated metadata flag; never used as link-strength label (Z9)
+    is_scoped_negation: bool = False  # True if negative link is qualified by a trailing locative/contextual scope (Z1/Y5)
     referenced_values: tuple[str, ...] = ()  # Non-asserted rival values mentioned in same doc (S2a)
 
 
@@ -151,5 +152,7 @@ class EpisodeResult:
     best_candidate: str | None = None
     candidate_matches_gold: bool = False
     wrong_answered: bool = False
+    is_unanswerable: bool = False  # Canonical ground truth: gold_answer is None (Round-6 Z4)
+    forced_tie_abstain: bool = False  # Rule-based abstention on observed tied link conflict (Round-6 Z3)
     query_metadata: dict[str, Any] = field(default_factory=dict)
     trace: list[dict[str, Any]] = field(default_factory=list)

@@ -121,19 +121,32 @@ def load_preregistered_thresholds(path: pathlib.Path | None = None) -> PolicyThr
     )
 
 
+def is_record_unanswerable(record: dict[str, Any]) -> bool:
+    """Single canonical definition of unanswerable across scorer, tuner, Table 2, and AUROC (Round-6 Z4)."""
+    if "is_unanswerable" in record and record["is_unanswerable"] is not None:
+        return bool(record["is_unanswerable"])
+    q_meta = record.get("query_metadata") or {}
+    return bool(
+        record.get("regime") == "unanswerable_boundary"
+        or q_meta.get("unanswerable")
+        or q_meta.get("is_link_tie")
+    )
+
+
 def evaluate_posthoc_gate(
     records: list[dict[str, Any]],
     score_key: str,
     threshold: float,
 ) -> float:
-    """Compute calibrated accuracy when abstaining iff ``best_candidate is None or score > threshold``."""
+    """Compute calibrated accuracy when abstaining iff ``best_candidate is None or forced_tie_abstain or score > threshold``."""
     if not records:
         return 0.0
     hits = 0
     for r in records:
         no_cand = r.get("best_candidate") is None
-        abstain = no_cand or (float(r[score_key]) > threshold)
-        is_unans = r["regime"] == "unanswerable_boundary"
+        forced_tie = bool(r.get("forced_tie_abstain", False))
+        abstain = no_cand or forced_tie or (float(r[score_key]) > threshold)
+        is_unans = is_record_unanswerable(r)
         if is_unans:
             if abstain:
                 hits += 1

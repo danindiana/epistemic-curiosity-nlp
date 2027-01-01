@@ -26,7 +26,11 @@ def _cmd_verify(_args: argparse.Namespace) -> int:
 def _cmd_audit(args: argparse.Namespace) -> int:
     from epistemic_curiosity_nlp.auditor import ActiveCorpusExplorer, load_documents_from_paths
 
-    docs = load_documents_from_paths(args.paths, chunk_words=args.chunk_words)
+    try:
+        docs = load_documents_from_paths(args.paths, chunk_words=args.chunk_words)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     if not docs:
         print("Error: no readable documents found in supplied paths.", file=sys.stderr)
         return 1
@@ -42,6 +46,17 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         print(f"  Unique entities covered:  {report['unique_entities']}")
         print(f"  Sheaf H^1 contradictions: {report['contradictions_found']} (resolved: {report['contradictions_resolved']})")
         print(f"  Coboundary energy:        {report['coboundary_energy']:.4f}")
+        if report["docs_read"] == 0:
+            print(
+                "  Warning: token budget was too small to read any document; 0 contradictions is NOT a clean audit.",
+                file=sys.stderr,
+            )
+            return 2
+        if report["unique_claims"] == 0:
+            print(
+                "  Note: 0 structured claims were extracted from the read chunks.",
+                file=sys.stderr,
+            )
         witnesses = report.get("contradiction_witnesses", [])
         if witnesses:
             print("\n  Detected Contradiction Witnesses:")
@@ -53,10 +68,18 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
 def _cmd_query(args: argparse.Namespace) -> int:
     from epistemic_curiosity_nlp.auditor import load_documents_from_paths
+    from epistemic_curiosity_nlp.benchmark import METHODS
     from epistemic_curiosity_nlp.rag_agent import run_rag_episode
     from epistemic_curiosity_nlp.types import QueryTask
 
-    docs = load_documents_from_paths(args.corpus, chunk_words=args.chunk_words)
+    if args.method not in METHODS:
+        print(f"Error: unknown method {args.method!r}. Expected one of: {', '.join(METHODS)}", file=sys.stderr)
+        return 1
+    try:
+        docs = load_documents_from_paths(args.corpus, chunk_words=args.chunk_words)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     if not docs:
         print("Error: no readable documents found in --corpus.", file=sys.stderr)
         return 1

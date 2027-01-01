@@ -64,10 +64,19 @@ _ORIG_FAMILIES: dict[str, dict[str, tuple[str, ...]]] = {
     "heldout": {k: tuple(v) for k, v in bm.TEMPLATE_FAMILIES_HELDOUT.items()},
     "heldout2": {k: tuple(v) for k, v in bm.TEMPLATE_FAMILIES_HELDOUT2.items()},
 }
+_ORIG_LINK_FORMS: dict[str, tuple[str, ...]] = {
+    "heldout": bm.LINK_FORMS_HELDOUT,
+    "heldout2": bm.LINK_FORMS_HELDOUT2,
+}
 _ORIG_VAL_FORMS: dict[str, tuple[str, ...]] = {
     "heldout": bm.VALUE_FORMS_HELDOUT,
     "heldout2": bm.VALUE_FORMS_HELDOUT2,
 }
+_SHARED_SHEET_PROSE = (
+    "This sheet was produced by the site reliability group. Readings were taken on the "
+    "standard bench with the standard harness after the usual warm-up period and were "
+    "entered into the shared register by the duty engineer."
+)
 
 
 def _set_doc_text(doc: Any, text: str) -> None:
@@ -77,6 +86,7 @@ def _set_doc_text(doc: Any, text: str) -> None:
 
 def _apply_template_mode(split: str, mode: str) -> None:
     upper = split.upper()
+    setattr(bm, f"LINK_FORMS_{upper}", _ORIG_LINK_FORMS[split])
     setattr(bm, f"VALUE_FORMS_{upper}", _ORIG_VAL_FORMS[split])
     fam = dict(_ORIG_FAMILIES[split])
     if mode == "res_noref":
@@ -90,6 +100,12 @@ def _apply_template_mode(split: str, mode: str) -> None:
             bm,
             f"VALUE_FORMS_{upper}",
             tuple(f"At 50% load, {f}" for f in _ORIG_VAL_FORMS[split]),
+        )
+    elif mode == "neg_scope":
+        setattr(
+            bm,
+            f"LINK_FORMS_{upper}",
+            tuple(f[:-1] + ", and the setup does not need manual tuning." for f in _ORIG_LINK_FORMS[split]),
         )
     target_fam = getattr(bm, f"TEMPLATE_FAMILIES_{upper}")
     target_fam.clear()
@@ -160,6 +176,27 @@ def _post_edit_docs(docs: list[Any], mode: str) -> list[Any]:
             cs_sorted = sorted(cs, key=lambda d: str(d.metadata["date"]))
             if cs_sorted:
                 _set_doc_text(cs_sorted[0], f"{cs_sorted[0].text} This reading was later superseded.")
+    elif mode == "old_retracted":
+        # Round-6 Y1: Passive "This reading was later retracted." near top of OLDER conflicting report
+        for cs in by_bridge.values():
+            cs_sorted = sorted(cs, key=lambda d: str(d.metadata["date"]))
+            if cs_sorted:
+                _set_doc_text(
+                    cs_sorted[0],
+                    re.sub(r"^(.*?\.)(\s)", r"\1 This reading was later retracted. ", cs_sorted[0].text, count=1),
+                )
+    elif mode == "res_passive_prior":
+        # Round-6 Y1: Passive "The earlier figures have been superseded." on the NEW resolver
+        for d in docs:
+            if d.kind == "resolution":
+                _set_doc_text(d, f"{d.text} The earlier figures have been superseded.")
+    elif mode == "shared_template":
+        # Round-6 Y2: All contradiction & resolution docs share identical boilerplate template prose
+        for d in docs:
+            if d.kind in ("contradiction", "resolution"):
+                m_cut = re.match(r"(.*?\.)\s+((?:Dated|Recorded on|Logged|Filed|Issued in)[^.]*?\d{2,4}\.)?", d.text)
+                if m_cut:
+                    _set_doc_text(d, bm._clean_spaces(f"{m_cut.group(1)} {m_cut.group(2) or ''} {_SHARED_SHEET_PROSE}"))
     elif mode == "echo_superseded":
         # W3: Passive "has since been superseded" added to copy-echo
         for d in docs:
@@ -243,8 +280,12 @@ def main() -> None:
         ("contra_ref", ("contradiction_audit",)),
         ("echo_ref", ("contradiction_audit",)),
         ("old_superseded", ("contradiction_audit",)),
+        ("old_retracted", ("contradiction_audit",)),
+        ("res_passive_prior", ("contradiction_audit",)),
         ("echo_superseded", ("contradiction_audit",)),
+        ("shared_template", ("contradiction_audit",)),
         ("res_prelim", ("contradiction_audit",)),
+        ("neg_scope", ("clean_multihop",)),
         ("fc_flip", ("lexical_decoy_trap",)),
         ("tt_flip", ("lexical_decoy_trap",)),
         ("true_legacy", ("clean_multihop",)),

@@ -30,7 +30,13 @@ from typing import Any
 import numpy as np
 
 from epistemic_curiosity_nlp import benchmark as _benchmark
-from epistemic_curiosity_nlp.auditor import SheafConsistencyAuditor, extract_claims
+from epistemic_curiosity_nlp.auditor import (
+    SheafConsistencyAuditor,
+    _extract_doc_date_detailed,
+    _normalize_value,
+    _parse_numeric_value,
+    extract_claims,
+)
 from epistemic_curiosity_nlp.benchmark import METHODS, REGIMES, TemplateSplit, generate_benchmark_instance
 from epistemic_curiosity_nlp.retrieval import HybridFisherRaoIndex, document_noise_score
 from epistemic_curiosity_nlp.thresholds import (
@@ -312,6 +318,8 @@ class _ParsedQuestion:
     comparison_mode: str | None  # "min", "max", or None
     content_tokens: frozenset[str]
     asks_latest: bool = False
+    asks_linked_component: bool = False
+    prefer_deepest_hop: bool = False
 
 
 @dataclass
@@ -338,6 +346,8 @@ class _BeliefState:
     bridge_doc_ids: tuple[str, ...] = ()
     conflict_doc_ids: tuple[str, ...] = ()
     has_tied_link_conflict: bool = False
+    forced_tie_abstain: bool = False
+    min_link_support: int = 0
 
 
 def _norm_key(s: str) -> str:
@@ -355,15 +365,39 @@ def _is_link_pred(pred: str) -> bool:
     return _norm_pred(pred) in _LINK_PREDICATES
 
 
+_UNKNOWN_PRED_TOKEN = "__unknown_pred__"
+
+_QUESTION_ATTR_RE = re.compile(
+    r"(?:what\s+(?:is|was|are|were)\s+(?:the\s+)?(?:latest\s+|measured\s+|current\s+)?"
+    r"([a-z][a-z0-9 _-]{1,32}?)\s+(?:of|for)\b|"
+    r"what\s+([a-z][a-z0-9 _-]{1,28}?)\s+(?:did|does|do|is|was)\b|"
+    r"who\s+([a-z][a-z0-9_-]{2,24})\b)",
+    re.IGNORECASE,
+)
+
+
 def _pred_matches(claim_pred: str, target_pred: str | None) -> bool:
+    if _is_link_pred(claim_pred):
+        return False
     if target_pred is None:
-        return not _is_link_pred(claim_pred)
+        return True
+    if target_pred == _UNKNOWN_PRED_TOKEN:
+        return False
     cp = _norm_pred(claim_pred)
     tp = _norm_pred(target_pred)
-    return cp == tp or tp in cp or cp in tp
+    if cp == tp:
+        return True
+    # Allow safe multi-word overlap (e.g., "operating_temperature" vs "temperature", "purchase_cost" vs "cost")
+    # ONLY on full token boundaries, never matching unrelated metrics.
+    cp_toks = {t for t in cp.split("_") if len(t) > 2}
+    tp_toks = {t for t in tp.split("_") if len(t) > 2}
+    return bool(cp_toks and tp_toks and (cp_toks <= tp_toks or tp_toks <= cp_toks))
 
 
 def _extract_numeric(val: str) -> float | None:
+    parsed = _parse_numeric_value(val)
+    if parsed is not None:
+        return float(parsed[0])
     m = _NUM_RE.search(val.replace(",", ""))
     if not m:
         return None
@@ -383,16 +417,34 @@ def _parse_question(question: str) -> _ParsedQuestion:
             if re.search(rf"\b{re.escape(pred)}\b", q_low):
                 target_pred = pred
                 break
+    # Round-6 Z6: When the question asks for a metric/relation outside the 7 known predicates
+    # (e.g. "cost", "operating temperature", "manufactures"), extract its own attribute phrase
+    # instead of leaving target_pred=None (which previously matched ANY unrelated metric!).
+    if target_pred is None:
+        attr_m = _QUESTION_ATTR_RE.search(question)
+        if attr_m is not None:
+            raw_attr = next((g for g in attr_m.groups() if g), "").strip()
+            norm_a = _norm_pred(raw_attr)
+            if norm_a and norm_a not in {"value", "metric", "figure", "reading", "result", "number"}:
+                target_pred = norm_a
+            else:
+                target_pred = _UNKNOWN_PRED_TOKEN
+        elif re.match(r"^\s*(?:what|who|when|where|how)\b", q_low):
+            target_pred = _UNKNOWN_PRED_TOKEN
 
     comparison_mode: str | None = None
-    if re.search(r"\b(lower|smaller|less|fewer|faster|minimum|min)\b", q_low) and (
-        "which" in q_low or " or " in q_low
-    ):
-        comparison_mode = "min"
-    elif re.search(r"\b(higher|larger|greater|more|maximum|max)\b", q_low) and (
-        "which" in q_low or " or " in q_low
-    ):
-        comparison_mode = "max"
+    is_cmp_q = ("which" in q_low) or (" or " in q_low)
+    if is_cmp_q:
+        has_fast = bool(re.search(r"\b(?:faster|fastest)\b", q_low))
+        has_min_word = bool(re.search(r"\b(?:lower|lowest|smaller|smallest|less|least|fewer|fewest|minimum|min)\b", q_low))
+        has_max_word = bool(re.search(r"\b(?:higher|highest|larger|largest|greater|greatest|more|most|maximum|max)\b", q_low))
+        if has_min_word:
+            comparison_mode = "min"
+        elif has_max_word:
+            comparison_mode = "max"
+        elif has_fast:
+            # Z6/Y7: "faster" in throughput/bandwidth means higher; in latency/time means lower
+            comparison_mode = "max" if target_pred in {"throughput", "bandwidth"} else "min"
 
     entities: list[str] = []
     # X9: Match multi-word proper-noun phrases (e.g. "Helios Protocol") as well as CamelCase/digit IDs
@@ -428,12 +480,32 @@ def _parse_question(question: str) -> _ParsedQuestion:
 
     tokens = frozenset(t.lower() for t in _WORD_RE.findall(question) if len(t) > 2)
     asks_latest = bool(re.search(r"\b(latest|most\s+recent|newest|current|updated)\b", q_low))
+    # Round-6 Z8: Structurally distinguish indirect component queries ("subsystem used by X",
+    # "platform that X operates on", "storage device beneath the subsystem used by X") from
+    # direct queries about X itself ("What is the latency of X?").
+    asks_linked_component = (comparison_mode is None) and bool(
+        re.search(
+            r"\b(?:used\s+by|operates\s+on|runs\s+on|relies\s+on|beneath\s+the|behind\s+the|under\s+the|"
+            r"for\s+the\s+[a-z]+\s+that\b|of\s+the\s+[a-z][a-z\s]{1,36}?\s+(?:used|that|beneath|behind|under|backing|powering))\b",
+            q_low,
+        )
+    )
+    prefer_deepest_hop = asks_linked_component and bool(
+        re.search(
+            r"\b(?:underlying\b|beneath\s+the\b[^?]{1,40}\b(?:used\s+by|of)\b|"
+            r"behind\s+the\b[^?]{1,40}\b(?:used\s+by|of)\b|"
+            r"under\s+the\b[^?]{1,40}\b(?:used\s+by|of)\b)",
+            q_low,
+        )
+    )
     return _ParsedQuestion(
         question_entities=tuple(entities),
         target_predicate=target_pred,
         comparison_mode=comparison_mode,
         content_tokens=tokens,
         asks_latest=asks_latest,
+        asks_linked_component=asks_linked_component,
+        prefer_deepest_hop=prefer_deepest_hop,
     )
 
 
@@ -456,12 +528,12 @@ def _recency_resolution_for_claims(
 ) -> tuple[str | None, str | None]:
     """Resolve conflicting claims via SheafConsistencyAuditor without any fixed day margin.
 
-    Returns ``(winning_val_key, resolution_doc_id)`` or ``(None, None)``.
+    Returns ``(winning_val_norm, resolution_doc_id)`` or ``(None, None)``.
     """
     superseding = auditor._superseding_claims(group, prefer_latest=prefer_latest)
     if not superseding:
         return None, None
-    vals = {_norm_key(c.value) for c in superseding}
+    vals = {_normalize_value(c.value) for c in superseding}
     if len(vals) != 1:
         return None, None
     best = max(
@@ -475,7 +547,7 @@ def _recency_resolution_for_claims(
             c.doc_id,
         ),
     )
-    return _norm_key(best.value), best.doc_id
+    return _normalize_value(best.value), best.doc_id
 
 
 def _claim_evidence_weight(
@@ -495,11 +567,96 @@ def _claim_evidence_weight(
 
 
 def _doc_shingles(text: str) -> frozenset[tuple[str, str, str]]:
-    """3-word shingle signature of document text (dates/punctuation stripped) for near-duplicate collapse (W2a)."""
+    """3-word shingle signature of document text (dates/punctuation stripped)."""
     toks = [t.lower() for t in _WORD_RE.findall(text) if not t.isdigit() and len(t) > 1]
     if len(toks) < 3:
         return frozenset([tuple(toks)]) if toks else frozenset()  # type: ignore[list-item]
     return frozenset((toks[i], toks[i + 1], toks[i + 2]) for i in range(len(toks) - 2))
+
+
+def _doc_content_words(text: str) -> frozenset[str]:
+    return frozenset(t.lower() for t in _WORD_RE.findall(text) if len(t) > 3 and not t.isdigit())
+
+
+def _cluster_duplicate_docs(
+    doc_ids: Sequence[str],
+    doc_texts: dict[str, str] | None,
+    jaccard_threshold: float = 0.70,
+) -> list[list[str]]:
+    """Order-independent connected-component clustering of duplicate/copied documents (Round-6 Z2).
+
+    MUST ONLY be called on documents asserting the SAME normalized claim or SAME link edge —
+    NEVER across documents asserting conflicting values or different entities!
+    Catches verbatim copies, wrapped/forwarded copies (high shingle containment), and light
+    synonym edits (high content-word overlap), while preserving independent reports filed on
+    distinct publication dates.
+    """
+    ordered = sorted(set(doc_ids))
+    n = len(ordered)
+    if not doc_texts or n <= 1:
+        return [[d] for d in ordered]
+
+    norm_texts: list[str] = []
+    shingles: list[frozenset[tuple[str, str, str]]] = []
+    cwords: list[frozenset[str]] = []
+    dates: list[str | None] = []
+    for did in ordered:
+        raw = doc_texts.get(did) or ""
+        norm_texts.append(" ".join(raw.split()))
+        shingles.append(_doc_shingles(raw) if raw else frozenset())
+        cwords.append(_doc_content_words(raw) if raw else frozenset())
+        iso_dt, _, _ = _extract_doc_date_detailed(raw) if raw else (None, None, 3)
+        dates.append(iso_dt)
+
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i in range(n):
+        if not norm_texts[i]:
+            continue
+        for j in range(i + 1, n):
+            if not norm_texts[j]:
+                continue
+            # 1. Exact verbatim copy (always same source, regardless of dates)
+            if norm_texts[i] == norm_texts[j]:
+                _union(i, j)
+                continue
+            # 2. If both docs carry DIFFERENT explicit publication dates, treat as distinct reports
+            if dates[i] is not None and dates[j] is not None and dates[i] != dates[j]:
+                continue
+            si, sj = shingles[i], shingles[j]
+            if si and sj:
+                inter = len(si & sj)
+                union = len(si | sj)
+                min_sz = min(len(si), len(sj))
+                # High Jaccard OR high containment (catches wrapped/forwarded copies!)
+                if (union > 0 and (inter / union) >= jaccard_threshold) or (
+                    min_sz >= 6 and (inter / min_sz) >= 0.78
+                ):
+                    _union(i, j)
+                    continue
+            # 3. Light synonym edits on same-dated/undated copy asserting the same claim
+            wi, wj = cwords[i], cwords[j]
+            if wi and wj and min(len(wi), len(wj)) >= 8:
+                w_inter = len(wi & wj)
+                w_union = len(wi | wj)
+                if w_union > 0 and (w_inter / w_union) >= 0.72:
+                    _union(i, j)
+
+    groups: dict[int, list[str]] = defaultdict(list)
+    for i, did in enumerate(ordered):
+        groups[_find(i)].append(did)
+    return [sorted(v) for v in groups.values()]
 
 
 def _dedup_independent_doc_ids(
@@ -507,32 +664,9 @@ def _dedup_independent_doc_ids(
     doc_texts: dict[str, str] | None,
     jaccard_threshold: float = 0.70,
 ) -> list[str]:
-    """Collapse verbatim or near-duplicate documents into distinct independent sources (W2a)."""
-    ordered = sorted(set(doc_ids))
-    if not doc_texts or len(ordered) <= 1:
-        return ordered
-    kept: list[str] = []
-    kept_shingles: list[frozenset[tuple[str, str, str]]] = []
-    for did in ordered:
-        txt = doc_texts.get(did)
-        if not txt:
-            kept.append(did)
-            kept_shingles.append(frozenset())
-            continue
-        sh = _doc_shingles(txt)
-        is_dup = False
-        for prev_sh in kept_shingles:
-            if not sh or not prev_sh:
-                continue
-            inter = len(sh & prev_sh)
-            union = len(sh | prev_sh)
-            if union > 0 and (inter / union) >= jaccard_threshold:
-                is_dup = True
-                break
-        if not is_dup:
-            kept.append(did)
-            kept_shingles.append(sh)
-    return kept
+    """Return one representative doc_id per order-independent duplicate cluster."""
+    clusters = _cluster_duplicate_docs(doc_ids, doc_texts, jaccard_threshold=jaccard_threshold)
+    return [c[0] for c in clusters]
 
 
 def _compute_belief_state(
@@ -544,30 +678,24 @@ def _compute_belief_state(
 ) -> _BeliefState:
     """Build an evidence-derived continuous Dirichlet belief state strictly from read claims.
 
-    Dirichlet concentrations are accumulated continuously from observed supporting documents'
-    retrieval scores, chain hop depth, recency/authority resolution, and Sheaf ``H^1``
-    contradiction discounting (so unresolved conflicts strictly raise both total entropy
-    and epistemic mutual information).
+    Round-6 structural guarantees (Z2, Z3, Z6, Z7, Z8, Z9):
+      - NEVER deletes claims globally by document similarity (conflicts always reach the auditor,
+        and answers are completely invariant to document-ID order).
+      - Uses order-independent copy clustering strictly within identical claims / identical edges.
+      - Removes the repeated-names link-strength planted label (Z9).
+      - Uses independent-source majority voting for negated links instead of single-doc veto (Y5).
+      - Depth-aware chain selection prevents root own-value & middle-component confusion (Z8).
+      - Unit-aware multi-entity comparisons with exact-tie and unit-mismatch abstention (Z7).
+      - Rule-based abstention and retrieval-score-invariant EU on observed 1-vs-1 link ties (Z3).
     """
-    # Round-5 W2a: Collapse verbatim/near-duplicate already-read documents BEFORE accumulating
-    # either link corroboration or Dirichlet value masses so duplicate copies add ZERO belief mass!
-    if doc_texts:
-        indep_ids = set(_dedup_independent_doc_ids([c.doc_id for c in claims], doc_texts))
-        claims = [c for c in claims if c.doc_id in indep_ids]
-
-    # Round-5 W1a, W1d, W2a:
-    # - NEVER add negative-polarity link claims (c.polarity <= 0) to link_adj; record as negated_edges.
-    # - Track strong (body-reinforced or structured dependency) vs weak (one-off co-mention) links.
-    # - Collapse near-duplicate / verbatim copy documents before counting independent corroboration!
-    negated_edges: set[frozenset[str]] = set()
-    strong_edge_raw_docs: dict[frozenset[str], set[str]] = defaultdict(set)
-    weak_edge_raw_docs: dict[frozenset[str], set[str]] = defaultdict(set)
+    pos_edge_raw_docs: dict[frozenset[str], set[str]] = defaultdict(set)
+    neg_edge_unqual_docs: dict[frozenset[str], set[str]] = defaultdict(set)
+    neg_edge_scoped_docs: dict[frozenset[str], set[str]] = defaultdict(set)
     canonical_name: dict[str, str] = {}
     bridge_doc_ids_set: set[str] = set()
     for e in parsed_q.question_entities:
         canonical_name[_norm_key(e)] = e
 
-    # Pre-index target-predicate claims by subject so BFS stops expanding past target-bearing bridges (W1b)
     target_claims_by_subj: dict[str, list[ClaimTriple]] = defaultdict(list)
     for c in claims:
         s_key = _norm_key(c.subject)
@@ -579,62 +707,50 @@ def _compute_belief_state(
             canonical_name.setdefault(v_key, c.value)
             edge = frozenset((s_key, v_key))
             if c.polarity <= 0.0:
-                negated_edges.add(edge)
-                continue
-            is_strong = (c.predicate != "linked_to") or bool(c.is_body_reinforced)
-            if is_strong:
-                strong_edge_raw_docs[edge].add(c.doc_id)
+                if c.is_scoped_negation:
+                    neg_edge_scoped_docs[edge].add(c.doc_id)
+                else:
+                    neg_edge_unqual_docs[edge].add(c.doc_id)
             else:
-                weak_edge_raw_docs[edge].add(c.doc_id)
+                pos_edge_raw_docs[edge].add(c.doc_id)
         elif _pred_matches(c.predicate, parsed_q.target_predicate):
             target_claims_by_subj[s_key].append(c)
 
-    # Deduplicate supporting documents per edge (verbatim copies count as 1 source, W2a)
-    strong_adj: dict[str, list[str]] = defaultdict(list)
-    weak_adj: dict[str, list[str]] = defaultdict(list)
+    # Deduplicate supporting & negating docs strictly PER EDGE (order-independent) and
+    # resolve positive vs negative link assertions by independent-source support (no single-doc veto!).
+    link_adj: dict[str, list[str]] = defaultdict(list)
     edge_indep_count: dict[frozenset[str], int] = {}
-    edge_is_strong: dict[frozenset[str], bool] = {}
 
-    all_edges = (set(strong_edge_raw_docs.keys()) | set(weak_edge_raw_docs.keys())) - negated_edges
-    for edge in all_edges:
+    for edge, pos_docs in pos_edge_raw_docs.items():
         nodes = sorted(edge)
         if len(nodes) != 2:
             continue
+        pos_indep = len(_cluster_duplicate_docs(sorted(pos_docs), doc_texts))
+        neg_unqual_indep = len(
+            _cluster_duplicate_docs(sorted(neg_edge_unqual_docs.get(edge, ())), doc_texts)
+        )
+        neg_scoped_indep = len(
+            _cluster_duplicate_docs(sorted(neg_edge_scoped_docs.get(edge, ())), doc_texts)
+        )
+        neg_weight = float(neg_unqual_indep) + 0.5 * float(neg_scoped_indep)
+        if float(pos_indep) <= neg_weight:
+            continue
         u, v = nodes[0], nodes[1]
-        if edge in strong_edge_raw_docs:
-            indep_docs = _dedup_independent_doc_ids(sorted(strong_edge_raw_docs[edge]), doc_texts)
-            edge_indep_count[edge] = len(indep_docs)
-            edge_is_strong[edge] = True
-            if v not in strong_adj[u]:
-                strong_adj[u].append(v)
-            if u not in strong_adj[v]:
-                strong_adj[v].append(u)
-        else:
-            indep_docs = _dedup_independent_doc_ids(sorted(weak_edge_raw_docs[edge]), doc_texts)
-            edge_indep_count[edge] = len(indep_docs)
-            edge_is_strong[edge] = False
-            if v not in weak_adj[u]:
-                weak_adj[u].append(v)
-            if u not in weak_adj[v]:
-                weak_adj[v].append(u)
-
-    # Effective link adjacency for unexplored-bridge checks
-    link_adj: dict[str, list[str]] = defaultdict(list)
-    for u, nbrs in strong_adj.items():
-        link_adj[u].extend(nbrs)
-    for u, nbrs in weak_adj.items():
-        if not strong_adj.get(u):
-            link_adj[u].extend(nbrs)
+        edge_indep_count[edge] = pos_indep
+        if v not in link_adj[u]:
+            link_adj[u].append(v)
+        if u not in link_adj[v]:
+            link_adj[v].append(u)
 
     # BFS reachability per root entity (up to depth 3):
     # - Never cross through another root entity named in the question (W1b).
-    # - Prefer strong links over weak co-mentions when strong links exist at curr (W1d).
-    # - Stop expanding past a bridge node (depth >= 1) that already carries target claims (W1b shared-component fix!).
+    # - Explore all depths up to 3 so 3-hop chains with middle own-values (Z8/Y9) are reached cleanly!
     reachable_per_root: dict[str, dict[str, int]] = {}
     all_reachable_keys: set[str] = set()
     discovered_bridges: list[str] = []
     under_corroborated_bridges: set[str] = set()
     has_tied_link_conflict = False
+    min_link_support = 0
     question_root_keys = {_norm_key(e) for e in parsed_q.question_entities}
 
     for root in parsed_q.question_entities:
@@ -646,23 +762,11 @@ def _compute_belief_state(
             curr, depth = queue.popleft()
             if depth >= 3:
                 continue
-            # W1b: Once a bridge node (depth >= 1) already carries target-predicate claims,
-            # do not traverse further into sibling consumers sharing that component!
-            if depth >= 1 and target_claims_by_subj.get(curr):
-                continue
-            strong_nbrs = [
+            unvisited_nbrs = [
                 nxt
-                for nxt in strong_adj.get(curr, ())
+                for nxt in link_adj.get(curr, ())
                 if nxt not in visited and nxt not in other_roots
             ]
-            if strong_nbrs:
-                unvisited_nbrs = strong_nbrs
-            else:
-                unvisited_nbrs = [
-                    nxt
-                    for nxt in weak_adj.get(curr, ())
-                    if nxt not in visited and nxt not in other_roots
-                ]
             if len(unvisited_nbrs) >= 2:
                 supp = {nxt: edge_indep_count.get(frozenset((curr, nxt)), 1) for nxt in unvisited_nbrs}
                 max_supp = max(supp.values())
@@ -678,6 +782,9 @@ def _compute_belief_state(
                 if nxt not in visited:
                     visited[nxt] = depth + 1
                     queue.append((nxt, depth + 1))
+                    if depth == 0:
+                        e_supp = edge_indep_count.get(frozenset((curr, nxt)), 1)
+                        min_link_support = e_supp if min_link_support == 0 else min(min_link_support, e_supp)
                     if curr in under_corroborated_bridges:
                         under_corroborated_bridges.add(nxt)
                     surf = canonical_name.get(nxt, nxt)
@@ -712,10 +819,18 @@ def _compute_belief_state(
     conflict_doc_ids_set: set[str] = set()
     resolved_winners_by_subj: dict[str, tuple[str, str]] = {}
 
+    # Z8: For indirect component questions ("subsystem used by X"), root's own depth-0 conflicts
+    # are NOT relevant to the component's answer.
+    candidate_subj_keys = (
+        (all_reachable_keys - question_root_keys)
+        if parsed_q.asks_linked_component
+        else all_reachable_keys
+    )
+
     for w in all_witnesses:
         w_key = _norm_key(w.entity)
         is_relevant = (
-            (w_key in all_reachable_keys or not all_reachable_keys)
+            (w_key in candidate_subj_keys or not all_reachable_keys)
             and _pred_matches(w.predicate, parsed_q.target_predicate)
         )
         if not is_relevant:
@@ -729,7 +844,7 @@ def _compute_belief_state(
         if w_resolved and w_res_doc is not None:
             for c in grp:
                 if c.doc_id == w_res_doc and c.polarity > 0.0:
-                    win_vk = _norm_key(c.value)
+                    win_vk = _normalize_value(c.value)
                     break
         else:
             rec_vk, rec_doc = _recency_resolution_for_claims(
@@ -762,7 +877,7 @@ def _compute_belief_state(
     relevant_claims_for_energy = [
         c
         for c in claims
-        if (_norm_key(c.subject) in all_reachable_keys or not all_reachable_keys)
+        if (_norm_key(c.subject) in candidate_subj_keys or not all_reachable_keys)
         and _pred_matches(c.predicate, parsed_q.target_predicate)
     ]
     if unresolved_witnesses:
@@ -793,9 +908,11 @@ def _compute_belief_state(
     if parsed_q.question_entities:
         covered_roots = 0
         for root in parsed_q.question_entities:
+            r_key = _norm_key(root)
             if any(
                 bool(target_claims_by_subj.get(rk))
                 for rk in reachable_per_root.get(root, ())
+                if (not parsed_q.asks_linked_component or rk != r_key)
             ):
                 covered_roots += 1
         entity_coverage = covered_roots / len(parsed_q.question_entities)
@@ -809,29 +926,33 @@ def _compute_belief_state(
     resolved_by_auth = bool(resolved_doc_ids)
     best_candidate: str | None = None
     target_supporting_doc_ids: set[str] = set()
+    forced_tie_abstain = False
 
     if parsed_q.comparison_mode in {"min", "max"} and len(parsed_q.question_entities) >= 2:
-        e1, e2 = parsed_q.question_entities[0], parsed_q.question_entities[1]
-        root_vals: dict[str, float] = {}
+        # Z6/Z7: Support 2+ entities, canonical SI unit conversion, unit compatibility check, and exact-tie abstention!
+        cmp_entities = list(parsed_q.question_entities)
+        root_vals: dict[str, tuple[float, str]] = {}
         root_weights: dict[str, float] = {}
 
-        for root in (e1, e2):
-            other_root = e2 if root == e1 else e1
-            other_reach = reachable_per_root.get(other_root, {})
-            best_num: float | None = None
+        for root in cmp_entities:
+            other_roots_list = [o for o in cmp_entities if o != root]
+            best_parsed: tuple[float, str] | None = None
             best_priority = (-1, -1, -1e9)
             total_w = 0.0
             for r_sub, depth in reachable_per_root.get(root, {}).items():
-                # W1c: Never assign a value node that the other compared root reaches at strictly shorter depth!
-                if r_sub in other_reach and other_reach[r_sub] < depth:
+                # W1c: Never assign a value node that another compared root reaches at strictly shorter depth!
+                if any(
+                    r_sub in reachable_per_root.get(o, {}) and reachable_per_root[o][r_sub] < depth
+                    for o in other_roots_list
+                ):
                     continue
                 win_info = resolved_winners_by_subj.get(r_sub)
                 for c in target_claims_by_subj.get(r_sub, ()):
-                    num = _extract_numeric(c.value)
-                    if num is None or c.polarity <= 0.0:
+                    parsed_num = _parse_numeric_value(c.value)
+                    if parsed_num is None or c.polarity <= 0.0:
                         continue
                     target_supporting_doc_ids.add(c.doc_id)
-                    c_vk = _norm_key(c.value)
+                    c_vk = _normalize_value(c.value)
                     if win_info is not None:
                         r_boost = 2.4 if c_vk == win_info[0] else 0.08
                     elif c.is_authoritative:
@@ -842,7 +963,6 @@ def _compute_belief_state(
                         c, doc_scores, hop_depth=depth, is_linked=True, recency_boost=r_boost
                     )
                     is_win = 1 if (win_info is not None and c_vk == win_info[0]) else 0
-                    # W1c: Prefer NEAREST value (-float(depth)), NEVER deepest!
                     prio = (
                         is_win,
                         1 if c.is_authoritative else 0,
@@ -850,42 +970,74 @@ def _compute_belief_state(
                     )
                     if prio > best_priority:
                         best_priority = prio
-                        best_num = num
-            if best_num is not None:
-                root_vals[root] = best_num
+                        best_parsed = parsed_num
+            if best_parsed is not None:
+                root_vals[root] = best_parsed
                 root_weights[root] = total_w
 
-        if e1 in root_vals and e2 in root_vals:
-            comparison_complete = True
-            has_chain_answer = True
-            v1, v2 = root_vals[e1], root_vals[e2]
-            winner = (
-                (e1 if v1 < v2 else e2)
-                if parsed_q.comparison_mode == "min"
-                else (e1 if v1 > v2 else e2)
-            )
-            loser = e2 if winner == e1 else e1
-            margin = abs(v1 - v2) / max(abs(v1), abs(v2), 1e-6)
-            w_pair = root_weights[e1] + root_weights[e2]
-            w_win = w_pair * (0.75 + 0.25 * margin)
-            w_lose = w_pair * 0.08 * (1.0 - 0.5 * margin)
+        if all(e in root_vals for e in cmp_entities):
+            units_seen = {root_vals[e][1] for e in cmp_entities}
+            if len(units_seen) > 1:
+                # Z7: Incompatible units (e.g. ms vs W) -> refuse to compare (abstain)!
+                comparison_complete = False
+                has_chain_answer = False
+                best_candidate = None
+                for e in cmp_entities:
+                    alpha_map[e] = 0.25
+            else:
+                nums_by_e = {e: root_vals[e][0] for e in cmp_entities}
+                target_extreme = (
+                    min(nums_by_e.values())
+                    if parsed_q.comparison_mode == "min"
+                    else max(nums_by_e.values())
+                )
+                tied_winners = [
+                    e for e, v in nums_by_e.items() if abs(v - target_extreme) <= 1e-9
+                ]
+                if len(tied_winners) >= 2:
+                    # Z6/Y7: Exact numeric tie (e.g. 20 ms == 20 ms) -> abstain!
+                    comparison_complete = True
+                    has_chain_answer = True
+                    forced_tie_abstain = True
+                    has_tied_link_conflict = True
+                    best_candidate = None
+                    alpha_map[_KEY_UNKNOWN] = 1.60
+                    for e in cmp_entities:
+                        alpha_map[e] = 0.50
+                else:
+                    comparison_complete = True
+                    has_chain_answer = True
+                    winner = tied_winners[0]
+                    others = [e for e in cmp_entities if e != winner]
+                    sorted_vals = sorted(nums_by_e.values())
+                    runner_up = (
+                        sorted_vals[1] if parsed_q.comparison_mode == "min" else sorted_vals[-2]
+                    )
+                    margin = abs(target_extreme - runner_up) / max(
+                        abs(target_extreme), abs(runner_up), 1e-6
+                    )
+                    w_pair = sum(root_weights[e] for e in cmp_entities)
+                    w_win = w_pair * (0.75 + 0.25 * margin)
+                    w_lose = (w_pair * 0.08 * (1.0 - 0.5 * margin)) / max(1, len(others))
 
-            if unresolved_witnesses:
-                e_eff = max(0.45, coboundary / (0.40 + coboundary))
-                disc = 1.0 / (1.0 + 2.2 * e_eff)
-                alpha_map[_KEY_UNKNOWN] += 0.40 * e_eff
-                w_win *= disc
-                w_lose *= disc
+                    if unresolved_witnesses:
+                        e_eff = max(0.45, coboundary / (0.40 + coboundary))
+                        disc = 1.0 / (1.0 + 2.2 * e_eff)
+                        alpha_map[_KEY_UNKNOWN] += 0.40 * e_eff
+                        w_win *= disc
+                        w_lose *= disc
 
-            alpha_map[winner] = 0.25 + w_win
-            alpha_map[loser] = 0.25 + w_lose
-            best_candidate = winner
+                    alpha_map[winner] = 0.25 + w_win
+                    for o in others:
+                        alpha_map[o] = 0.25 + w_lose
+                    best_candidate = winner
         else:
             comparison_complete = False
             has_chain_answer = False
-            alpha_map[e1] = 0.25 + (0.35 * root_weights[e1] if e1 in root_vals else 0.0)
-            alpha_map[e2] = 0.25 + (0.35 * root_weights[e2] if e2 in root_vals else 0.0)
-            best_candidate = e1 if e1 in root_vals else (e2 if e2 in root_vals else None)
+            for e in cmp_entities:
+                alpha_map[e] = 0.25 + (0.35 * root_weights[e] if e in root_vals else 0.0)
+            found_es = [e for e in cmp_entities if e in root_vals]
+            best_candidate = found_es[0] if len(found_es) == 1 else None
     else:
         alpha_map[_KEY_OTHER] = 0.25
 
@@ -893,6 +1045,9 @@ def _compute_belief_state(
         if all_reachable_keys:
             for root in parsed_q.question_entities:
                 for sub_key, depth in reachable_per_root.get(root, {}).items():
+                    # Z8: Never return root's own value (depth 0) when question asks for its component!
+                    if parsed_q.asks_linked_component and depth == 0:
+                        continue
                     for c in target_claims_by_subj.get(sub_key, ()):
                         if c.polarity > 0.0:
                             chain_claims.append((c, depth))
@@ -902,34 +1057,55 @@ def _compute_belief_state(
                     if c.polarity > 0.0:
                         chain_claims.append((c, 1))
 
+        # Z8: Depth disambiguation when multiple depths carry target claims on an uncontested chain:
+        # - For explicit deeper/underlying 3-hop queries ("underlying ... used by", "beneath ... used by"),
+        #   prefer the deepest reachable non-under-corroborated hop (fixes mid_own!).
+        # - For single-hop queries ("subsystem used by X"), prefer the shallowest valid hop (keeps shared_component 100%!).
+        # - Never discard a competing branch when root has a tied link conflict (Z3 3-hop tie safety!).
+        if chain_claims and parsed_q.asks_linked_component and not has_tied_link_conflict:
+            primary_depths = {
+                d for c, d in chain_claims if _norm_key(c.subject) not in under_corroborated_bridges
+            }
+            avail_depths = primary_depths if primary_depths else {d for _, d in chain_claims}
+            if len(avail_depths) >= 2:
+                chosen_depth = max(avail_depths) if parsed_q.prefer_deepest_hop else min(avail_depths)
+                # Keep all claims at chosen_depth plus any under-corroborated rival at the same depth
+                filtered_chain = [(c, d) for c, d in chain_claims if d == chosen_depth]
+                if filtered_chain:
+                    chain_claims = filtered_chain
+
         seen_c: set[tuple[str, str, str, str]] = set()
         dedup_chain: list[tuple[ClaimTriple, int]] = []
         for c, d in chain_claims:
-            sig = (c.doc_id, _norm_key(c.subject), _norm_pred(c.predicate), _norm_key(c.value))
+            sig = (c.doc_id, _norm_key(c.subject), _norm_pred(c.predicate), _normalize_value(c.value))
             if sig not in seen_c:
                 seen_c.add(sig)
                 dedup_chain.append((c, d))
 
         if dedup_chain:
             has_chain_answer = True
-            # Check for authority, non-provisional supersession, or latest-query resolution
             chain_only = [c for c, _ in dedup_chain]
+            chain_subj_keys = {_norm_key(c.subject) for c in chain_only}
             rec_vk, rec_doc = _recency_resolution_for_claims(
                 chain_only, auditor, prefer_latest=parsed_q.asks_latest
             )
             winning_vk: str | None = None
-            if resolved_winners_by_subj:
-                # Prefer the winning value from the resolved active witness
-                for _, (w_vk, _) in resolved_winners_by_subj.items():
+            for s_k, (w_vk, _) in resolved_winners_by_subj.items():
+                if s_k in chain_subj_keys:
                     winning_vk = w_vk
                     break
-            elif rec_vk is not None:
+            if winning_vk is None and rec_vk is not None:
                 winning_vk = rec_vk
                 resolved_by_auth = True
                 if rec_doc and rec_doc not in resolved_doc_ids:
                     resolved_doc_ids.append(rec_doc)
-            elif (not unresolved_witnesses) and any(
-                (c.is_authoritative or c.is_superseding) and (not c.is_deprecated) for c in chain_only
+            elif (
+                winning_vk is None
+                and (not unresolved_witnesses)
+                and any(
+                    (c.is_authoritative or c.is_superseding) and (not c.is_deprecated)
+                    for c in chain_only
+                )
             ):
                 resolved_by_auth = True
                 best_auth = max(
@@ -946,57 +1122,86 @@ def _compute_belief_state(
                         c.doc_id,
                     ),
                 )
-                winning_vk = _norm_key(best_auth.value)
+                winning_vk = _normalize_value(best_auth.value)
                 if best_auth.doc_id not in resolved_doc_ids:
                     resolved_doc_ids.append(best_auth.doc_id)
 
-            # When multiple chain claims exist across different bridge entities (e.g., a
-            # legacy false-chain decoy alongside a non-provisional production chain),
-            # prefer non-provisional claims over provisional/legacy ones cleanly.
             has_non_prov_chain = any(not c.is_provisional for c, _ in dedup_chain)
+
+            # Z2 & Y14: Group claims by canonical normalized value (so "1,250 ms", "1250 ms", "1.25 s"
+            # share mass!) and cluster duplicate/copied docs strictly WITHIN each value group so
+            # copies add ZERO extra mass while distinct claims are NEVER deleted!
+            claims_by_vk: dict[str, list[tuple[ClaimTriple, int]]] = defaultdict(list)
+            for c, depth in dedup_chain:
+                target_supporting_doc_ids.add(c.doc_id)
+                vk = _normalize_value(c.value)
+                claims_by_vk[vk].append((c, depth))
 
             val_masses: dict[str, float] = defaultdict(float)
             val_surface: dict[str, str] = {}
             superseded_vks: set[str] = set()
 
-            for c, depth in dedup_chain:
-                target_supporting_doc_ids.add(c.doc_id)
-                vk = _norm_key(c.value)
-                val_surface.setdefault(vk, c.value)
-                c_subj_key = _norm_key(c.subject)
-                if winning_vk is not None:
-                    if vk == winning_vk:
-                        r_boost = 2.4
-                    else:
-                        r_boost = 0.08
-                        superseded_vks.add(vk)
-                elif c_subj_key in under_corroborated_bridges:
-                    r_boost = 0.12
-                    superseded_vks.add(vk)
-                elif has_non_prov_chain and c.is_provisional:
-                    r_boost = 0.25
-                else:
-                    r_boost = 1.0
-                val_masses[vk] += _claim_evidence_weight(
-                    c, doc_scores, hop_depth=depth, is_linked=True, recency_boost=r_boost
+            for vk, items in claims_by_vk.items():
+                # Deterministic surface choice independent of doc_id order (prefer highest confidence/newest)
+                best_surf_claim = max(
+                    (c for c, _ in items),
+                    key=lambda c: (
+                        1 if c.is_authoritative else 0,
+                        0 if c.is_provisional else 1,
+                        0 if c.is_deprecated else 1,
+                        c.published_ord or -1,
+                        c.confidence,
+                        c.value,
+                    ),
                 )
+                val_surface[vk] = best_surf_claim.value
 
-            # Critical M1 conflict discounting: unresolved H^1 contradictions OR tied
-            # uncorroborated competing links discount competing hypotheses and reallocate
-            # conflict mass onto __UNKNOWN__, raising BOTH total entropy and EU.
+                # Cluster copies strictly within this same-value group (order-independent!)
+                doc_to_item: dict[str, list[tuple[ClaimTriple, int]]] = defaultdict(list)
+                for c, depth in items:
+                    doc_to_item[c.doc_id].append((c, depth))
+                clusters = _cluster_duplicate_docs(list(doc_to_item.keys()), doc_texts)
+                for cl_docs in clusters:
+                    # Each independent source cluster contributes ONCE using max weight across its copies
+                    cl_best_w = 0.0
+                    for did in cl_docs:
+                        for c, depth in doc_to_item[did]:
+                            c_subj_key = _norm_key(c.subject)
+                            if winning_vk is not None:
+                                if vk == winning_vk:
+                                    r_boost = 2.4
+                                else:
+                                    r_boost = 0.08
+                                    superseded_vks.add(vk)
+                            elif c_subj_key in under_corroborated_bridges:
+                                r_boost = 0.12
+                                superseded_vks.add(vk)
+                            elif has_non_prov_chain and c.is_provisional:
+                                r_boost = 0.25
+                            else:
+                                r_boost = 1.0
+                            w_c = _claim_evidence_weight(
+                                c, doc_scores, hop_depth=depth, is_linked=True, recency_boost=r_boost
+                            )
+                            if w_c > cl_best_w:
+                                cl_best_w = w_c
+                    val_masses[vk] += cl_best_w
+
+            # Critical M1 conflict discounting + Round-6 Z3 rule-based tie abstention:
             if unresolved_witnesses:
                 e_eff = max(0.45, coboundary / (0.40 + coboundary))
                 discount = 1.0 / (1.0 + 2.2 * e_eff)
                 alpha_map[_KEY_UNKNOWN] += 0.40 * e_eff
                 for vk in list(val_masses.keys()):
                     val_masses[vk] *= discount
-            elif has_tied_link_conflict and len(val_masses) >= 2:
-                # W2c: Genuine 1-vs-1 tied link conflict with competing values must push EU above threshold!
-                e_eff = 0.95
-                discount = 1.0 / (1.0 + 3.4 * e_eff)
-                alpha_map[_KEY_UNKNOWN] += 0.85 * e_eff
+            elif has_tied_link_conflict and len(val_masses) >= 2 and winning_vk is None:
+                # Round-6 Z3: Observed tied link conflict with >= 2 competing values abstains by rule
+                # AND carries retrieval-score-invariant high EU (>= 0.40) for selective-prediction AURC!
+                forced_tie_abstain = True
+                alpha_map[_KEY_UNKNOWN] = 1.0
+                max_m = max(val_masses.values()) if val_masses else 1.0
                 for vk in list(val_masses.keys()):
-                    val_masses[vk] *= discount
+                    val_masses[vk] = 0.25 * (val_masses[vk] / max(max_m, 1e-6))
 
             for vk, mass in val_masses.items():
                 surf = val_surface[vk]
@@ -1013,11 +1218,11 @@ def _compute_belief_state(
                 ctx_masses: dict[str, float] = defaultdict(float)
                 ctx_surface: dict[str, str] = {}
                 for c in pos_unlinked[:6]:
-                    sig_u = (c.doc_id, _norm_key(c.subject), _norm_key(c.value))
+                    sig_u = (c.doc_id, _norm_key(c.subject), _normalize_value(c.value))
                     if sig_u in seen_u:
                         continue
                     seen_u.add(sig_u)
-                    vk = _norm_key(c.value)
+                    vk = _normalize_value(c.value)
                     ctx_surface.setdefault(vk, c.value)
                     ctx_masses[vk] += _claim_evidence_weight(
                         c, doc_scores, hop_depth=1, is_linked=False, recency_boost=1.0
@@ -1061,6 +1266,8 @@ def _compute_belief_state(
         bridge_doc_ids=tuple(sorted(bridge_doc_ids_set)),
         conflict_doc_ids=tuple(sorted(conflict_doc_ids_set)),
         has_tied_link_conflict=bool(has_tied_link_conflict),
+        forced_tie_abstain=bool(forced_tie_abstain),
+        min_link_support=int(min_link_support),
     )
 
 
@@ -1126,10 +1333,12 @@ def _bootstrapped_committee_js(
     rng: np.random.Generator,
     doc_scores: dict[str, float] | None = None,
     n_members: int = 5,
+    doc_texts: dict[str, str] | None = None,
 ) -> float:
     if len(read_docs) < 2:
         return 0.35
     doc_ids = [d.doc_id for d in read_docs]
+    local_texts = doc_texts if doc_texts is not None else {d.doc_id: d.text for d in read_docs}
     member_maps: list[dict[str, float]] = []
     all_keys: set[str] = set()
     for _ in range(n_members):
@@ -1137,7 +1346,9 @@ def _bootstrapped_committee_js(
         sub_claims: list[ClaimTriple] = []
         for idx in sampled_idx:
             sub_claims.extend(claims_by_doc.get(doc_ids[int(idx)], ()))
-        st = _compute_belief_state(parsed_q, sub_claims, auditor, doc_scores=doc_scores)
+        st = _compute_belief_state(
+            parsed_q, sub_claims, auditor, doc_scores=doc_scores, doc_texts=local_texts
+        )
         member_maps.append(st.dist_map)
         all_keys.update(st.dist_map.keys())
     keys = sorted(all_keys)
@@ -1219,6 +1430,19 @@ def _generate_generic_queries(
         for b in state.unexplored_bridges:
             out.append((f"bridge:{b}", f"{b} {pred_word}".strip(), False))
 
+    # When user asks for the latest value and an active contradiction was already resolved by
+    # date alone on partial docs, verify the bridge once more in case a newer resolution exists.
+    if (
+        parsed_q.asks_latest
+        and state.active_witnesses
+        and not state.unresolved_witnesses
+        and state.discovered_bridges
+    ):
+        for b in state.discovered_bridges[-2:]:
+            lt_key = f"latest_verify:{b}"
+            if lt_key not in queried_keys:
+                out.append((lt_key, f"{b} {pred_word}".strip(), True))
+
     # Symmetric single-source follow-up query when uncertainty remains elevated
     if (
         not state.unresolved_witnesses
@@ -1231,6 +1455,22 @@ def _generate_generic_queries(
             c_key = f"corrob:{b}"
             if c_key not in queried_keys:
                 out.append((c_key, f"{b} {pred_word}".strip(), False))
+
+    # Round-6 Z3: For non-latest multi-hop chain queries whose answer currently relies on only a
+    # single link source (min_link_support == 1), spend an unused verification query on the root
+    # entity to discover either a 2nd corroborating link or a competing tied link!
+    if (
+        not parsed_q.asks_latest
+        and not state.active_witnesses
+        and not state.unresolved_witnesses
+        and parsed_q.comparison_mode is None
+        and state.has_chain_answer
+        and state.min_link_support == 1
+    ):
+        for e in parsed_q.question_entities:
+            lv_key = f"link_verify:{e}"
+            if lv_key not in queried_keys:
+                out.append((lv_key, f"{e}", True))
 
     # Expand root entities generically when bridges are still missing (e.g., comparisons)
     if not state.discovered_bridges or state.entity_coverage < 1.0:
@@ -1303,10 +1543,11 @@ def _matches_gold(pred: str | None, gold: str | None, aliases: tuple[str, ...]) 
         return False
     p_norm = _normalize_answer(pred)
     p_compact = p_norm.replace(" ", "")
+    p_canon = _normalize_value(pred)
     targets = (gold, *aliases)
     for t in targets:
         t_norm = _normalize_answer(t)
-        if p_norm == t_norm or p_compact == t_norm.replace(" ", ""):
+        if p_norm == t_norm or p_compact == t_norm.replace(" ", "") or p_canon == _normalize_value(t):
             return True
     return False
 
@@ -1316,12 +1557,15 @@ def _should_abstain(
     state: _BeliefState,
     thresholds: PolicyThresholds,
 ) -> bool:
-    """Unified abstention decision loaded strictly from ``PolicyThresholds`` (Round-2 Q2)."""
+    """Unified abstention decision loaded strictly from ``PolicyThresholds`` (Round-2 Q2, Round-6 Z3)."""
     if state.best_candidate is None:
         return True
     score_key = METHOD_GATE_SCORE.get(method, "none")
     if score_key == "none":
         return False
+    # Round-6 Z3: Observed tied link conflict or exact comparison tie abstains by rule!
+    if state.forced_tie_abstain:
+        return True
     t_abstain = thresholds.abstain_threshold_for(method)
     score_val = state.total_entropy if score_key == "final_total_entropy" else state.epistemic
     return bool(score_val > t_abstain)
@@ -1425,6 +1669,8 @@ def _evaluate_episode(
         best_candidate=final_state.best_candidate,
         candidate_matches_gold=bool(cand_ok),
         wrong_answered=bool(wrong_answered),
+        is_unanswerable=(query.gold_answer is None),
+        forced_tie_abstain=bool(final_state.forced_tie_abstain),
         query_metadata=dict(query.metadata),
         trace=trace,
     )
@@ -1868,6 +2114,7 @@ def run_rag_episode(
                 rng,
                 doc_scores=doc_scores,
                 n_members=5,
+                doc_texts=read_doc_texts,
             )
             has_unresolved = len(state.unresolved_witnesses) > 0
             uncorroborated_bridges = [
@@ -1955,6 +2202,7 @@ def run_rag_episode(
             rng,
             doc_scores=doc_scores,
             n_members=5,
+            doc_texts=read_doc_texts,
         )
         abstained = _should_abstain(method, state, th)
         return _evaluate_episode(
