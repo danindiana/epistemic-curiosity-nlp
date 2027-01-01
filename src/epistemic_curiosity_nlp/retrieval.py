@@ -17,7 +17,7 @@ from epistemic_curiosity_nlp.uncertainty import diagonal_gaussian_fisher_rao_sq
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+")
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?\n]+")
 _VERSIONED_NAME_RE = re.compile(r"^[a-z]{6,}\d{1,2}$")
-_CONSONANT_RUN_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{4,}")
+_CONSONANT_RUN_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{5,}")
 _VOWEL_RE = re.compile(r"[aeiouy]")
 _HEX_MIXED_RE = re.compile(r"^(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,}$")
 
@@ -60,6 +60,36 @@ _COMMON_FUNCTION_WORDS: frozenset[str] = frozenset(
         "over",
         "into",
         "between",
+        "while",
+        "across",
+        "throughout",
+        "during",
+        "through",
+        "onto",
+        "without",
+        "within",
+        "after",
+        "before",
+        "about",
+        "since",
+        "when",
+        "where",
+        "how",
+        "can",
+        "will",
+        "could",
+        "may",
+        "such",
+        "more",
+        "most",
+        "other",
+        "each",
+        "all",
+        "both",
+        "some",
+        "than",
+        "then",
+        "only",
     }
 )
 _DECLARATIVE_VERB_RE = re.compile(

@@ -33,6 +33,11 @@ from epistemic_curiosity_nlp import benchmark as _benchmark
 from epistemic_curiosity_nlp.auditor import SheafConsistencyAuditor, extract_claims
 from epistemic_curiosity_nlp.benchmark import METHODS, REGIMES, generate_benchmark_instance
 from epistemic_curiosity_nlp.retrieval import HybridFisherRaoIndex, document_noise_score
+from epistemic_curiosity_nlp.thresholds import (
+    METHOD_GATE_SCORE,
+    PolicyThresholds,
+    load_preregistered_thresholds,
+)
 from epistemic_curiosity_nlp.types import (
     ClaimTriple,
     ContradictionWitness,
@@ -178,7 +183,6 @@ _NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 _KEY_UNKNOWN = "__UNKNOWN__"
 _KEY_OTHER = "__OTHER__"
 _KEY_UNOBSERVED = "__CAND_0__"
-_RECENCY_SUPERSEDE_DAYS = 90
 
 
 def _all_supported_methods() -> tuple[str, ...]:
@@ -306,6 +310,7 @@ class _ParsedQuestion:
     target_predicate: str | None
     comparison_mode: str | None  # "min", "max", or None
     content_tokens: frozenset[str]
+    asks_latest: bool = False
 
 
 @dataclass
@@ -399,11 +404,13 @@ def _parse_question(question: str) -> _ParsedQuestion:
                 entities.append(tok)
 
     tokens = frozenset(t.lower() for t in _WORD_RE.findall(question) if len(t) > 2)
+    asks_latest = bool(re.search(r"\b(latest|most\s+recent|newest|current|updated)\b", q_low))
     return _ParsedQuestion(
         question_entities=tuple(entities),
         target_predicate=target_pred,
         comparison_mode=comparison_mode,
         content_tokens=tokens,
+        asks_latest=asks_latest,
     )
 
 
@@ -421,49 +428,31 @@ def _aligned_fisher_rao(prev_dist: dict[str, float], curr_dist: dict[str, float]
 
 def _recency_resolution_for_claims(
     group: list[ClaimTriple],
+    auditor: SheafConsistencyAuditor,
+    prefer_latest: bool = False,
 ) -> tuple[str | None, str | None]:
-    """Check whether a strictly newer dated claim (>= 30 days) or authoritative claim resolves ``group``.
+    """Resolve conflicting claims via SheafConsistencyAuditor without any fixed day margin.
 
     Returns ``(winning_val_key, resolution_doc_id)`` or ``(None, None)``.
     """
-    affirmative = [c for c in group if c.polarity > 0.0]
-    if not affirmative:
+    superseding = auditor._superseding_claims(group, prefer_latest=prefer_latest)
+    if not superseding:
         return None, None
-
-    auth = [c for c in affirmative if c.is_authoritative]
-    if auth:
-        auth_vals = {_norm_key(c.value) for c in auth}
-        if len(auth_vals) == 1:
-            best_auth = max(auth, key=lambda c: (c.published_ord or -1, c.confidence, c.doc_id))
-            return _norm_key(best_auth.value), best_auth.doc_id
-
-    dated = [c for c in affirmative if c.published_ord is not None]
-    if not dated:
+    vals = {_norm_key(c.value) for c in superseding}
+    if len(vals) != 1:
         return None, None
-
-    distinct_vals = {_norm_key(c.value) for c in affirmative}
-    if len(distinct_vals) <= 1:
-        return None, None
-
-    max_ord = max(int(c.published_ord) for c in dated if c.published_ord is not None)
-    newest = [c for c in dated if c.published_ord == max_ord]
-    newest_vals = {_norm_key(c.value) for c in newest}
-    if len(newest_vals) != 1:
-        return None, None
-    win_vk = next(iter(newest_vals))
-
-    # Every conflicting dated claim must be strictly older by >= _RECENCY_SUPERSEDE_DAYS,
-    # and there must be at least one older dated claim (and no undated conflicting claims).
-    other_claims = [c for c in affirmative if _norm_key(c.value) != win_vk]
-    if not other_claims:
-        return None, None
-    if any(c.published_ord is None for c in other_claims):
-        return None, None
-    max_other_ord = max(int(c.published_ord) for c in other_claims if c.published_ord is not None)
-    if max_ord - max_other_ord >= _RECENCY_SUPERSEDE_DAYS:
-        best_new = max(newest, key=lambda c: (c.confidence, c.doc_id))
-        return win_vk, best_new.doc_id
-    return None, None
+    best = max(
+        superseding,
+        key=lambda c: (
+            1 if c.is_authoritative else 0,
+            1 if c.is_superseding else 0,
+            0 if c.is_provisional else 1,
+            c.published_ord or -1,
+            c.confidence,
+            c.doc_id,
+        ),
+    )
+    return _norm_key(best.value), best.doc_id
 
 
 def _claim_evidence_weight(
@@ -478,7 +467,8 @@ def _claim_evidence_weight(
     clipped_score = float(np.clip(raw_score, 0.0, 1.0))
     chain_factor = (0.92 ** max(0, hop_depth - 1)) if is_linked else 0.28
     conf = max(0.2, float(claim.confidence))
-    return float(1.4 * (0.35 + 1.65 * clipped_score) * chain_factor * recency_boost * conf)
+    prov_factor = 0.60 if claim.is_provisional else 1.0
+    return float(1.4 * (0.35 + 1.65 * clipped_score) * chain_factor * recency_boost * conf * prov_factor)
 
 
 def _compute_belief_state(
@@ -548,8 +538,8 @@ def _compute_belief_state(
             if all_reachable_keys and s_key not in all_reachable_keys:
                 unlinked_target_claims.append(c)
 
-    # Run SheafConsistencyAuditor on all read claims and combine with recency resolution
-    all_witnesses = auditor.analyze(claims)
+    # Run SheafConsistencyAuditor on all read claims (with prefer_latest for explicit "latest" queries)
+    all_witnesses = auditor.analyze(claims, prefer_latest=parsed_q.asks_latest)
     active_witnesses: list[ContradictionWitness] = []
     unresolved_witnesses: list[ContradictionWitness] = []
     resolved_doc_ids: list[str] = []
@@ -576,7 +566,9 @@ def _compute_belief_state(
                     win_vk = _norm_key(c.value)
                     break
         else:
-            rec_vk, rec_doc = _recency_resolution_for_claims(grp)
+            rec_vk, rec_doc = _recency_resolution_for_claims(
+                grp, auditor, prefer_latest=parsed_q.asks_latest
+            )
             if rec_vk is not None and rec_doc is not None:
                 w_resolved = True
                 w_res_doc = rec_doc
@@ -608,7 +600,9 @@ def _compute_belief_state(
         and _pred_matches(c.predicate, parsed_q.target_predicate)
     ]
     if unresolved_witnesses:
-        raw_energy = float(auditor.coboundary_energy(relevant_claims_for_energy))
+        raw_energy = float(
+            auditor.coboundary_energy(relevant_claims_for_energy, prefer_latest=parsed_q.asks_latest)
+        )
         witness_energy = float(sum(w.coboundary_energy for w in unresolved_witnesses))
         coboundary = max(raw_energy, witness_energy)
     else:
@@ -746,10 +740,11 @@ def _compute_belief_state(
 
         if dedup_chain:
             has_chain_answer = True
-            # Check for recency/authority resolution across dedup_chain even if auditor
-            # did not flag a multi-doc witness (e.g., single authoritative claim).
+            # Check for authority, non-provisional supersession, or latest-query resolution
             chain_only = [c for c, _ in dedup_chain]
-            rec_vk, rec_doc = _recency_resolution_for_claims(chain_only)
+            rec_vk, rec_doc = _recency_resolution_for_claims(
+                chain_only, auditor, prefer_latest=parsed_q.asks_latest
+            )
             winning_vk: str | None = None
             if resolved_winners_by_subj:
                 # Prefer the winning value from the resolved active witness
@@ -761,15 +756,26 @@ def _compute_belief_state(
                 resolved_by_auth = True
                 if rec_doc and rec_doc not in resolved_doc_ids:
                     resolved_doc_ids.append(rec_doc)
-            elif any(c.is_authoritative for c in chain_only):
+            elif any(c.is_authoritative or c.is_superseding for c in chain_only):
                 resolved_by_auth = True
                 best_auth = max(
-                    (c for c in chain_only if c.is_authoritative),
-                    key=lambda c: (c.published_ord or -1, c.confidence, c.doc_id),
+                    (c for c in chain_only if c.is_authoritative or c.is_superseding),
+                    key=lambda c: (
+                        1 if c.is_authoritative else 0,
+                        1 if c.is_superseding else 0,
+                        c.published_ord or -1,
+                        c.confidence,
+                        c.doc_id,
+                    ),
                 )
                 winning_vk = _norm_key(best_auth.value)
                 if best_auth.doc_id not in resolved_doc_ids:
                     resolved_doc_ids.append(best_auth.doc_id)
+
+            # When multiple chain claims exist across different bridge entities (e.g., a
+            # legacy false-chain decoy alongside a non-provisional production chain),
+            # prefer non-provisional claims over provisional/legacy ones cleanly.
+            has_non_prov_chain = any(not c.is_provisional for c, _ in dedup_chain)
 
             val_masses: dict[str, float] = defaultdict(float)
             val_surface: dict[str, str] = {}
@@ -785,6 +791,8 @@ def _compute_belief_state(
                     else:
                         r_boost = 0.08
                         superseded_vks.add(vk)
+                elif has_non_prov_chain and c.is_provisional:
+                    r_boost = 0.25
                 else:
                     r_boost = 1.0
                 val_masses[vk] += _claim_evidence_weight(
@@ -1013,7 +1021,7 @@ def _generate_generic_queries(
         not state.unresolved_witnesses
         and not state.resolved_by_authoritative
         and state.n_target_supporting_docs == 1
-        and state.epistemic > 0.18
+        and state.epistemic > 0.0
         and state.discovered_bridges
     ):
         for b in state.discovered_bridges[-2:]:
@@ -1100,6 +1108,22 @@ def _matches_gold(pred: str | None, gold: str | None, aliases: tuple[str, ...]) 
     return False
 
 
+def _should_abstain(
+    method: str,
+    state: _BeliefState,
+    thresholds: PolicyThresholds,
+) -> bool:
+    """Unified abstention decision loaded strictly from ``PolicyThresholds`` (Round-2 Q2)."""
+    if state.best_candidate is None:
+        return True
+    score_key = METHOD_GATE_SCORE.get(method, "none")
+    if score_key == "none":
+        return False
+    t_abstain = thresholds.abstain_threshold_for(method)
+    score_val = state.total_entropy if score_key == "final_total_entropy" else state.epistemic
+    return bool(score_val > t_abstain)
+
+
 def _evaluate_episode(
     method: str,
     query: QueryTask,
@@ -1111,10 +1135,15 @@ def _evaluate_episode(
     belief_shifts: list[float],
     final_state: _BeliefState,
     trace: list[dict[str, Any]],
+    final_committee_js: float = 0.0,
 ) -> EpisodeResult:
     """Strictly post-hoc evaluation using ground-truth query & doc labels."""
     read_ids = {d.doc_id for d in read_docs}
     total_tokens = sum(d.tokens for d in read_docs)
+
+    cand_ok = (query.gold_answer is not None) and _matches_gold(
+        final_state.best_candidate, query.gold_answer, query.answer_aliases
+    )
 
     if query.gold_answer is not None:
         em = (not abstained) and _matches_gold(
@@ -1126,6 +1155,8 @@ def _evaluate_episode(
         em = False
         f1 = 0.0
         calibrated = bool(abstained)
+
+    wrong_answered = (not abstained) and (not calibrated)
 
     if query.required_doc_ids:
         req_recall = sum(1 for r in query.required_doc_ids if r in read_ids) / len(
@@ -1186,6 +1217,11 @@ def _evaluate_episode(
         mean_belief_shift_fr=mean_fr,
         final_epistemic=float(final_state.epistemic),
         final_aleatoric=float(final_state.aleatoric),
+        final_total_entropy=float(final_state.total_entropy),
+        final_committee_js=float(final_committee_js),
+        best_candidate=final_state.best_candidate,
+        candidate_matches_gold=bool(cand_ok),
+        wrong_answered=bool(wrong_answered),
         trace=trace,
     )
 
@@ -1207,17 +1243,19 @@ def run_rag_episode(
     max_steps: int = 5,
     token_budget: int = 1200,
     index: HybridFisherRaoIndex | None = None,
+    thresholds: PolicyThresholds | None = None,
 ) -> EpisodeResult:
     """Run a single multi-hop RAG episode under strict anti-leakage accounting.
 
     No direct access to unread document bodies; retrieval scores and embeddings over
-    the full corpus index are shared equally by all methods. If a prebuilt ``index``
-    is supplied, its online mutable state is reset via ``reset_online_state()`` so
-    there is zero cross-episode leakage.
+    the full corpus index are shared equally by all methods. Stopping and abstention
+    thresholds are loaded strictly from ``PolicyThresholds`` (``preregistration.json``).
     """
     supported = _all_supported_methods()
     if method not in supported:
         raise ValueError(f"Unknown method: {method!r}. Expected one of {supported}.")
+
+    th = thresholds if thresholds is not None else load_preregistered_thresholds()
 
     if index is not None:
         if hasattr(index, "reset_online_state"):
@@ -1391,7 +1429,7 @@ def run_rag_episode(
         for step in range(1, max_steps + 1):
             if corpus.total_tokens_read >= token_budget:
                 break
-            if step > 1 and state.epistemic <= 0.18 and not state.unresolved_witnesses:
+            if step > 1 and state.epistemic <= th.stop_eu and not state.unresolved_witnesses:
                 break
             num_search_steps += 1
             hits = corpus.search_cosine(cur_query, top_k=15, exclude_ids=corpus.read_ids)
@@ -1424,7 +1462,7 @@ def run_rag_episode(
                 query.question, parsed_q, state, queried_keys, allow_contradiction_verify=True
             )
 
-        abstained = (state.epistemic > 0.28) or (state.best_candidate is None)
+        abstained = _should_abstain(method, state, th)
         return _evaluate_episode(
             method,
             query,
@@ -1446,7 +1484,7 @@ def run_rag_episode(
         for step in range(1, max_steps + 1):
             if corpus.total_tokens_read >= token_budget:
                 break
-            if step > 1 and state.total_entropy <= 0.72 and not state.unresolved_witnesses:
+            if step > 1 and state.total_entropy <= th.stop_total_entropy and not state.unresolved_witnesses:
                 break
             num_search_steps += 1
             hits = corpus.search_cosine(cur_query, top_k=2, exclude_ids=corpus.read_ids)
@@ -1474,7 +1512,7 @@ def run_rag_episode(
                 query.question, parsed_q, state, queried_keys, allow_contradiction_verify=True
             )
 
-        abstained = (state.total_entropy > 0.96) or (state.best_candidate is None)
+        abstained = _should_abstain(method, state, th)
         return _evaluate_episode(
             method,
             query,
@@ -1498,7 +1536,7 @@ def run_rag_episode(
                 break
             if step > 1 and not state.unresolved_witnesses:
                 attention_influence = 1.0 - 0.35 * state.entity_coverage
-                if state.total_entropy * attention_influence <= 0.55:
+                if state.total_entropy * attention_influence <= th.stop_mind_weighted_entropy:
                     break
             num_search_steps += 1
             hits = corpus.search_cosine(cur_query, top_k=5, exclude_ids=corpus.read_ids)
@@ -1537,11 +1575,7 @@ def run_rag_episode(
                 query.question, parsed_q, state, queried_keys, allow_contradiction_verify=True
             )
 
-        abstained = (
-            (state.total_entropy > 1.05)
-            or (state.epistemic > 0.28)
-            or (state.best_candidate is None)
-        )
+        abstained = _should_abstain(method, state, th)
         return _evaluate_episode(
             method,
             query,
@@ -1563,7 +1597,7 @@ def run_rag_episode(
         for step in range(1, max_steps + 1):
             if corpus.total_tokens_read >= token_budget:
                 break
-            if step > 1 and state.epistemic <= 0.18 and not state.unresolved_witnesses:
+            if step > 1 and state.epistemic <= th.stop_eu and not state.unresolved_witnesses:
                 break
             num_search_steps += 1
             hits = corpus.search_cosine(cur_query, top_k=2, exclude_ids=corpus.read_ids)
@@ -1592,7 +1626,7 @@ def run_rag_episode(
                 query.question, parsed_q, state, queried_keys, allow_contradiction_verify=True
             )
 
-        abstained = (state.epistemic > 0.28) or (state.best_candidate is None)
+        abstained = _should_abstain(method, state, th)
         return _evaluate_episode(
             method,
             query,
@@ -1631,7 +1665,7 @@ def run_rag_episode(
             ]
             corrob_needed = (
                 use_sheaf_module
-                and state.epistemic <= 0.24
+                and state.epistemic <= th.stop_eu_corrob_max
                 and not has_unresolved
                 and not state.resolved_by_authoritative
                 and state.n_target_supporting_docs == 1
@@ -1640,9 +1674,9 @@ def run_rag_episode(
             )
             can_stop = (
                 step > 1
-                and comm_js <= 0.08
-                and last_ret_disagree <= 0.14
-                and state.epistemic <= 0.19
+                and comm_js <= th.stop_committee_js
+                and last_ret_disagree <= th.stop_committee_ret_disagree
+                and state.epistemic <= th.stop_committee_eu
                 and (not use_sheaf_module or (not has_unresolved and not corrob_needed))
             )
             if can_stop:
@@ -1712,12 +1746,7 @@ def run_rag_episode(
             doc_scores=doc_scores,
             n_members=5,
         )
-        eu_abstain_thresh = 0.28 if use_sheaf_module else 0.30
-        abstained = (
-            (final_comm_js > 0.18 and state.epistemic > 0.26)
-            or (state.epistemic > eu_abstain_thresh)
-            or (state.best_candidate is None)
-        )
+        abstained = _should_abstain(method, state, th)
         return _evaluate_episode(
             method,
             query,
@@ -1729,6 +1758,7 @@ def run_rag_episode(
             belief_shifts,
             state,
             trace,
+            final_committee_js=final_comm_js,
         )
 
     # =========================================================================
@@ -1742,8 +1772,8 @@ def run_rag_episode(
                 break
             if (
                 step > 2
-                and last_fr < 0.08
-                and state.epistemic <= 0.22
+                and last_fr < th.stop_fr_shift
+                and state.epistemic <= th.stop_fr_eu
                 and not state.unresolved_witnesses
             ):
                 break
@@ -1777,7 +1807,7 @@ def run_rag_episode(
                 query.question, parsed_q, state, queried_keys, allow_contradiction_verify=True
             )
 
-        abstained = (state.epistemic > 0.28) or (state.best_candidate is None)
+        abstained = _should_abstain(method, state, th)
         return _evaluate_episode(
             method,
             query,
@@ -1799,15 +1829,13 @@ def run_rag_episode(
             if corpus.total_tokens_read >= token_budget:
                 break
             has_unresolved = len(state.unresolved_witnesses) > 0
-            # P7 / M3 fix: never stop prematurely while unresolved H^1 conflict exists
-            # or while epistemic uncertainty remains above 0.18 (e.g., single uncorroborated claim).
-            if step > 1 and state.epistemic <= 0.18 and not has_unresolved:
+            if step > 1 and state.epistemic <= th.stop_eu and not has_unresolved:
                 break
             if (
                 step > 2
                 and state.resolved_by_authoritative
                 and not has_unresolved
-                and state.epistemic <= 0.23
+                and state.epistemic <= th.stop_eu_resolved
             ):
                 break
 
@@ -1856,7 +1884,7 @@ def run_rag_episode(
             if best_score < 0.04:
                 break
 
-            k_pick = 2 if (parsed_q.comparison_mode is not None and state.epistemic > 0.28) else 1
+            k_pick = 2 if (parsed_q.comparison_mode is not None and state.epistemic > th.stop_eu_resolved) else 1
             chosen_ids = [did for did, _ in ordered[:k_pick]]
             chosen_scores = {did: info[3] for did, info in ordered[:k_pick]}
             if best_dir_key != "orig" and not best_dir_key.startswith("verify:"):
@@ -1907,7 +1935,7 @@ def run_rag_episode(
                 }
             )
 
-        abstained = (state.epistemic > 0.28) or (state.best_candidate is None)
+        abstained = _should_abstain(method, state, th)
         return _evaluate_episode(
             method,
             query,
@@ -1936,7 +1964,7 @@ def run_rag_episode(
             b for b in state.discovered_bridges if b not in corroborated_bridges
         ]
         corrob_mode = (
-            state.epistemic <= 0.24
+            state.epistemic <= th.stop_eu_corrob_max
             and not has_unresolved
             and not state.resolved_by_authoritative
             and state.n_target_supporting_docs == 1
@@ -1945,9 +1973,9 @@ def run_rag_episode(
         )
 
         if step > 1 and not has_unresolved and not corrob_mode:
-            if state.epistemic <= 0.18:
+            if state.epistemic <= th.stop_eu:
                 break
-            if state.resolved_by_authoritative and state.epistemic <= 0.23:
+            if state.resolved_by_authoritative and state.epistemic <= th.stop_eu_resolved:
                 break
 
         # Build generic candidate queries (zero hardcoded verb/erratum templates)
@@ -2172,7 +2200,7 @@ def run_rag_episode(
             }
         )
 
-    abstained = (state.epistemic > 0.28) or (state.best_candidate is None)
+    abstained = _should_abstain(method, state, th)
     return _evaluate_episode(
         method,
         query,
@@ -2196,9 +2224,11 @@ def run_benchmark_suite(
     token_budget: int = 1200,
     template_split: Literal["dev", "heldout"] = "dev",
     seed_offset: int = 0,
+    thresholds: PolicyThresholds | None = None,
 ) -> list[EpisodeResult]:
     """Run the full (regime x seed x method x query) benchmark with isolated indices."""
     active_methods = methods if methods is not None else tuple(getattr(_benchmark, "METHODS", METHODS))
+    th = thresholds if thresholds is not None else load_preregistered_thresholds()
     gen_params = inspect.signature(generate_benchmark_instance).parameters
     supports_split = "template_split" in gen_params
 
@@ -2218,8 +2248,6 @@ def run_benchmark_suite(
                     seed=seed,
                     n_queries=n_queries_per_seed,
                 )
-            # Fit vectorizer/SVD once per (regime, seed), then reset online state before
-            # each episode so there is zero cross-episode leakage while keeping runtime fast.
             base_index = HybridFisherRaoIndex(docs, seed=seed)
             for method in active_methods:
                 for query in queries:
@@ -2233,6 +2261,7 @@ def run_benchmark_suite(
                         max_steps=max_steps,
                         token_budget=token_budget,
                         index=base_index,
+                        thresholds=th,
                     )
                     results.append(res)
     return results

@@ -59,6 +59,9 @@ class ClaimTriple:
     is_authoritative: bool = False
     published_date: str | None = None  # ISO YYYY-MM-DD parsed from document prose (general recency)
     published_ord: int | None = None  # date.toordinal() for exact recency ordering without phrase lists
+    date_granularity: int = 3  # 0=day, 1=month, 2=quarter, 3=none
+    is_provisional: bool = False  # True if hedged/preliminary/unverified/echoed claim
+    is_superseding: bool = False  # True if carries general reconciliation/recalibration/supersession cue
 
 
 @dataclass(frozen=True)
@@ -140,4 +143,9 @@ class EpisodeResult:
     mean_belief_shift_fr: float
     final_epistemic: float
     final_aleatoric: float
+    final_total_entropy: float = 0.0
+    final_committee_js: float = 0.0
+    best_candidate: str | None = None
+    candidate_matches_gold: bool = False
+    wrong_answered: bool = False
     trace: list[dict[str, Any]] = field(default_factory=list)

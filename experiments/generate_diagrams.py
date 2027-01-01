@@ -141,11 +141,11 @@ def make_architecture_diagram(out_path: pathlib.Path) -> None:
         21,
         "3. Sheaf H^1 Contradiction Auditor",
         [
-            "• Declarative claim + date extractor (s, p, v, date)",
+            "• General claim + exact/coarse date extractor",
             "• Cellular sheaf over (entity, predicate)",
             "• Coboundary energy E = ||delta^0 x||_2^2 > 0",
             "• Flags H^1 != 0 contradiction witnesses",
-            "• General temporal-recency (>=90d) resolution",
+            "• Provisional discounting + supersession cues",
             "• Title-free ActiveCorpusExplorer under budget",
         ],
         AMBER,
@@ -158,12 +158,12 @@ def make_architecture_diagram(out_path: pathlib.Path) -> None:
         20,
         "4. Adversarial NLP Testbed (5 Regimes x 12 Policies)",
         [
-            "• clean_multihop: 2-3 hop entity-bridge chains (Inf/Comp/Temp)",
-            "• boilerplate_noisy_tv: length-matched (39-49w) noisy-TV traps",
-            "• lexical_decoy_trap: keyword-overlap decoys (ReSeek trap)",
-            "• contradiction_audit: contemporaneous conflict + later update",
-            "• unanswerable_boundary: missing final hop -> EU abstention",
-            "• Neutral titles, matched lengths, Dev vs Held-Out template splits",
+            "• clean_multihop: 2-3 hop chains (disjoint DEV/HELDOUT syntax)",
+            "• boilerplate_noisy_tv: native-length (35-43w) zero-pad traps",
+            "• lexical_decoy_trap: false-chain decoys (real wrong answers)",
+            "• contradiction_audit: close/coarse/undated + non-resolving echoes",
+            "• unanswerable_boundary: dev-tuned preregistration.json gates",
+            "• Neutral titles, matched budgets (200/300/450/1200), AURC",
         ],
         EMERALD,
     )
@@ -439,6 +439,73 @@ def make_symbolic_geometry_diagram(out_path: pathlib.Path) -> None:
     plt.close(fig)
 
 
+def make_budget_pareto_diagram(summary: dict[str, Any], out_path: pathlib.Path) -> None:
+    """Plot Matched-Budget Accuracy vs. Tokens Pareto curves and Trajectory-Matched EU vs H Ablation."""
+    sweep = summary.get("budget_sweep_heldout", {})
+    eu_h = summary.get("eu_vs_h_ablation", {})
+    if not sweep or not eu_h:
+        return
+
+    fig, axes = plt.subplots(1, 2, figsize=(14.8, 5.8), dpi=200)
+    fig.patch.set_facecolor(DARK_BG)
+
+    ax = axes[0]
+    _style_ax(ax)
+    budgets = sorted(sweep.keys(), key=lambda k: int(k))
+    focus_methods = [
+        ("mind_uncertainty_rag", EMERALD, "o"),
+        ("fisher_rao_retrieval_rag", CYAN, "s"),
+        ("logtoku_dirichlet_rag", BLUE, "^"),
+        ("entropy_only_rag", VIOLET, "D"),
+        ("c_q_no_cost", AMBER, "P"),
+        ("c_q_hybrid_curiosity", ROSE, "*"),
+        ("gehc_nlp_belief_shift", "#F97316", "v"),
+        ("iterative_bm25_naive", MUTED_COL, "x"),
+    ]
+    for m, col, mk in focus_methods:
+        if m not in sweep[budgets[0]]:
+            continue
+        xs = [float(sweep[b][m]["mean_tokens"]) for b in budgets]
+        ys = [100.0 * float(sweep[b][m]["calibrated_acc_mean"]) for b in budgets]
+        ax.plot(xs, ys, marker=mk, lw=2.1, markersize=6.5, color=col, label=METHOD_LABELS[m])
+
+    ax.set_xlabel("Mean Tokens Read per Query")
+    ax.set_ylabel("Held-Out Macro Calibrated Accuracy (%)")
+    ax.set_title("Matched-Budget Pareto Curves (B = 200, 300, 450, 1200)", fontweight="bold")
+    ax.grid(color=GRID_COL, linestyle="--", alpha=0.6)
+    ax.legend(facecolor=DARK_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL, fontsize=7.8, loc="lower right")
+
+    ax2 = axes[1]
+    _style_ax(ax2)
+    ab_methods = [m for m in METHOD_LABELS if m in eu_h and m not in ("fixed_topk_cosine", "iterative_bm25_naive")]
+    y = np.arange(len(ab_methods))
+    h_vals = [100.0 * float(eu_h[m]["heldout_acc_h"]) for m in ab_methods]
+    eu_vals = [100.0 * float(eu_h[m]["heldout_acc_eu"]) for m in ab_methods]
+    bar_h = 0.36
+    ax2.barh(y - bar_h / 2, h_vals, height=bar_h, color=VIOLET, alpha=0.85, label="Dev-Tuned Total Entropy (H) Gate")
+    ax2.barh(y + bar_h / 2, eu_vals, height=bar_h, color=CYAN, label="Dev-Tuned Dirichlet Epistemic (EU) Gate")
+    ax2.set_yticks(y)
+    ax2.set_yticklabels([METHOD_LABELS[m] for m in ab_methods], fontsize=8.3)
+    ax2.invert_yaxis()
+    ax2.set_xlim(0, 108)
+    ax2.set_xlabel("Held-Out Macro Calibrated Accuracy (%)")
+    ax2.set_title("Trajectory-Matched EU vs. Total Entropy Gate Ablation", fontweight="bold")
+    ax2.grid(axis="x", color=GRID_COL, linestyle="--", alpha=0.6)
+    ax2.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.14),
+        ncol=1,
+        facecolor=DARK_BG,
+        edgecolor=GRID_COL,
+        labelcolor=TEXT_COL,
+        fontsize=8.2,
+    )
+
+    fig.tight_layout(pad=1.0, rect=(0, 0.06, 1, 1))
+    fig.savefig(out_path, facecolor=DARK_BG, dpi=200)
+    plt.close(fig)
+
+
 def main() -> None:
     root = pathlib.Path(__file__).resolve().parents[1]
     res_dir = root / "results"
@@ -453,7 +520,8 @@ def main() -> None:
     make_regime_bars_and_abstention(summary, diag_dir / "regime_bars_and_abstention.png")
     make_auditor_diagram(auditor_res, diag_dir / "active_auditor_and_sheaf.png")
     make_symbolic_geometry_diagram(diag_dir / "symbolic_geometry_and_uncertainty.png")
-    print("Generated 5 diagrams in", diag_dir)
+    make_budget_pareto_diagram(summary, diag_dir / "budget_pareto_and_ablation.png")
+    print("Generated 6 diagrams in", diag_dir)
 
 
 if __name__ == "__main__":

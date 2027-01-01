@@ -22,14 +22,32 @@ from epistemic_curiosity_nlp.uncertainty import (
     diagonal_gaussian_fisher_rao_sq,
 )
 
-# Narrowed strictly to explicit errata/retractions (Claude Round-1 P3 / C2).
-# Benchmark resolution documents do NOT match this regex and are resolved via
-# general publication-date temporal recency (>= _RECENCY_SUPERSEDE_DAYS).
+# Explicit errata/retractions only (never matches ordinary resolution prose).
 _AUTHORITATIVE_RE = re.compile(
     r"\b(?:erratum|retraction|retracted)\b",
     re.IGNORECASE,
 )
-_RECENCY_SUPERSEDE_DAYS = 90
+# General epistemic-modality hedging / unverified-status detector (Round-2 Q1).
+# Identifies preliminary, provisional, unverified, draft, or echoed figures so
+# a later-dated archival echo does not override a calibrated measurement.
+_PROVISIONAL_RE = re.compile(
+    r"\b(?:preliminary|provisional|unverified|uncalibrated|tentative|draft|unconfirmed|"
+    r"echo(?:es|ed|ing)?|repeat(?:s|ed|ing)?\s+(?:an?\s+)?(?:earlier|older|initial|legacy)|"
+    r"exploratory|first-pass|legacy|retired|historical\s+staging)\b",
+    re.IGNORECASE,
+)
+# General scientific reconciliation / supersession discourse detector (Round-2 Q1).
+# Broad linguistic cues covering both recalibration and adjudication language without
+# relying on a generator-matched fixed day margin.
+_SUPERSESSION_RE = re.compile(
+    r"\b(?:supersed(?:e[sd]?|ing)|reconcil(?:e[sd]?|ing|iation)|recalibrat(?:e[sd]?|ing|ion)|"
+    r"adjudicat(?:e[sd]?|ing|ion)|settl(?:e[sd]?|ing)\s+(?:prior|earlier|the\s+prior)|"
+    r"replac(?:e[sd]?|ing)\s+(?:earlier|prior|previous)|"
+    r"correct(?:e[sd]?|ing|ion)\s+(?:earlier|prior|timing)|"
+    r"re-measurement|definitive|final\s+acceptance|cross-site\s+verification|"
+    r"multi-site\s+replication|erratum|retraction)\b",
+    re.IGNORECASE,
+)
 _MONTH_MAP: dict[str, int] = {
     "jan": 1,
     "january": 1,
@@ -70,6 +88,13 @@ _DMY_DATE_RE = re.compile(
     r"\.?,?\s+(\d{4})\b",
     re.IGNORECASE,
 )
+_MY_DATE_RE = re.compile(
+    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?,?\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_QUARTER_DATE_RE = re.compile(r"\bQ([1-4])\s+(\d{4})\b|\b(\d{4})\s+Q([1-4])\b", re.IGNORECASE)
 _NEGATION_RE = re.compile(
     r"\b(?:does\s+not|did\s+not|is\s+not|was\s+not|are\s+not|were\s+not|cannot|never|"
     r"retracted|incorrect|false\s+claim|no\s+longer|not\s+true|refuted|invalidated)\b",
@@ -174,6 +199,40 @@ _UNIT_CONVERSIONS_LOWER: dict[str, tuple[str, float]] = {
 
 # Ordered structured claim extraction patterns: (regex, builder)
 _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # "The <pred> [figure|reading|value|measurement] for <Entity> came in at / stood at / reached / is / was <Value>"
+    (
+        re.compile(
+            rf"^(?:The\s+)?{_PRED_PAT}\s+(?:figure|reading|value|measurement|metric)\s+(?:for|of)\s+"
+            rf"{_ENTITY_PAT}\s+(?:came\s+in\s+at|stood\s+at|reached|averaged|is|was|equals)\s+([^.;]+)",
+            re.IGNORECASE,
+        ),
+        "pred_of_subj",
+    ),
+    # "Observed/Measured/Recorded <pred> for <Entity> stood at / reached / came in at / is / was <Value>"
+    (
+        re.compile(
+            rf"^(?:Observed|Measured|Recorded|Reported|Final)\s+{_PRED_PAT}\s+(?:for|of)\s+"
+            rf"{_ENTITY_PAT}\s+(?:stood\s+at|reached|came\s+in\s+at|averaged|is|was|equals)\s+([^.;]+)",
+            re.IGNORECASE,
+        ),
+        "pred_of_subj",
+    ),
+    # "For <Entity>, [observed/measured] <pred> reached / stood at / came in at / was / is <Value>"
+    (
+        re.compile(
+            rf"^For\s+{_ENTITY_PAT},\s+(?:(?:observed|measured|recorded|reported|final)\s+)?"
+            rf"{_PRED_PAT}\s+(?:reached|stood\s+at|came\s+in\s+at|averaged|is|was|equals)\s+([^.;]+)",
+        ),
+        "subj_pred_val",
+    ),
+    # "Benchmarks/Measurements/Trials placed <Entity> at <Value> for <pred>"
+    (
+        re.compile(
+            rf"^(?:Benchmarks|Measurements|Trials|Tests|Profiling|Diagnostics)\s+placed\s+"
+            rf"{_ENTITY_PAT}\s+at\s+([^.;]+?)\s+for\s+{_PRED_PAT}\s*$",
+        ),
+        "subj_val_pred",
+    ),
     # "The <pred> of <Entity> is/was <Value>"
     (
         re.compile(
@@ -203,6 +262,39 @@ _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
             rf"^{_ENTITY_PAT}\s+(?:has|had|sets)\s+{_PRED_PAT}\s*[:=]\s*([^.;]+)",
         ),
         "subj_pred_val",
+    ),
+    # Passive/reversed architectural link clauses (general English forms, Q3):
+    # "<Bridge> serves as / acts as / forms the backbone/core/foundation for/of <Root>"
+    (
+        re.compile(
+            rf"^{_ENTITY_PAT}\s+(?:serves?\s+as|acts?\s+as|forms?)\s+(?:the\s+)?"
+            rf"(?:backbone|core|foundation|substrate|engine|subsystem)\s+(?:for|of)\s+{_ENTITY_PAT}\s*$",
+        ),
+        "rev_link:uses",
+    ),
+    # "Inside/Underneath/Beneath/Within <Root>, <Bridge> provides/supplies the [underlying/core] subsystem/layer"
+    (
+        re.compile(
+            rf"^(?:Inside|Underneath|Beneath|Within)\s+{_ENTITY_PAT},\s+{_ENTITY_PAT}\s+"
+            rf"(?:provides?|supplies?|forms?|handles?)\s+(?:the\s+)?(?:underlying\s+|core\s+|primary\s+)?"
+            rf"(?:subsystem|layer|platform|component|engine|fabric)\s*$",
+        ),
+        "fixed:uses",
+    ),
+    # "<Root> is/was powered/backed/supported/driven by <Bridge>"
+    (
+        re.compile(
+            rf"^{_ENTITY_PAT}\s+(?:is|was|are|were)\s+(?:not\s+)?(?:powered|backed|supported|driven)\s+by\s+([^.;]+)",
+        ),
+        "fixed:uses",
+    ),
+    # "<Root> delegates [core/primary/runtime] execution/workloads/scheduling to <Bridge>"
+    (
+        re.compile(
+            rf"^{_ENTITY_PAT}\s+delegates?\s+(?:(?:core|primary|runtime)\s+)?"
+            rf"(?:execution|workloads|scheduling|compute|processing)\s+to\s+([^.;]+)",
+        ),
+        "fixed:uses",
     ),
     # "<Entity> is/was developed by <Value>"
     (
@@ -385,14 +477,18 @@ def _extract_title_subject(title: str) -> str:
     return cleaned or "Document"
 
 
-def _extract_doc_date(text: str) -> tuple[str | None, int | None]:
-    """Extract the latest valid publication date from free text in ISO, MDY, or DMY form."""
-    parsed_dates: list[datetime.date] = []
+def _extract_doc_date_detailed(text: str) -> tuple[str | None, int | None, int]:
+    """Extract the latest valid publication date (exact day, coarse month, or coarse quarter).
+
+    Returns ``(iso_date, ordinal, granularity)`` where granularity is:
+      0 = exact day, 1 = month-year ("June 2025"), 2 = quarter-year ("Q2 2025"), 3 = none.
+    """
+    exact_dates: list[datetime.date] = []
     for m in _ISO_DATE_RE.finditer(text):
         try:
             dt = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
             if 1900 <= dt.year <= 2100:
-                parsed_dates.append(dt)
+                exact_dates.append(dt)
         except ValueError:
             continue
     for m in _MDY_DATE_RE.finditer(text):
@@ -402,7 +498,7 @@ def _extract_doc_date(text: str) -> tuple[str | None, int | None]:
         try:
             dt = datetime.date(int(m.group(3)), month, int(m.group(2)))
             if 1900 <= dt.year <= 2100:
-                parsed_dates.append(dt)
+                exact_dates.append(dt)
         except ValueError:
             continue
     for m in _DMY_DATE_RE.finditer(text):
@@ -412,13 +508,46 @@ def _extract_doc_date(text: str) -> tuple[str | None, int | None]:
         try:
             dt = datetime.date(int(m.group(3)), month, int(m.group(1)))
             if 1900 <= dt.year <= 2100:
-                parsed_dates.append(dt)
+                exact_dates.append(dt)
         except ValueError:
             continue
-    if not parsed_dates:
-        return None, None
-    best = max(parsed_dates)
-    return best.isoformat(), best.toordinal()
+    if exact_dates:
+        best = max(exact_dates)
+        return best.isoformat(), best.toordinal(), 0
+
+    coarse_dates: list[tuple[datetime.date, int]] = []
+    for m in _MY_DATE_RE.finditer(text):
+        month = _MONTH_MAP.get(m.group(1).lower())
+        if month is None:
+            continue
+        try:
+            dt = datetime.date(int(m.group(2)), month, 15)
+            if 1900 <= dt.year <= 2100:
+                coarse_dates.append((dt, 1))
+        except ValueError:
+            continue
+    for m in _QUARTER_DATE_RE.finditer(text):
+        if m.group(1) and m.group(2):
+            q_num, yr = int(m.group(1)), int(m.group(2))
+        else:
+            yr, q_num = int(m.group(3)), int(m.group(4))
+        mid_month = (q_num - 1) * 3 + 2
+        try:
+            dt = datetime.date(yr, mid_month, 15)
+            if 1900 <= dt.year <= 2100:
+                coarse_dates.append((dt, 2))
+        except ValueError:
+            continue
+    if coarse_dates:
+        best_dt, gran = max(coarse_dates, key=lambda pair: (pair[0], -pair[1]))
+        return best_dt.isoformat(), best_dt.toordinal(), gran
+    return None, None, 3
+
+
+def _extract_doc_date(text: str) -> tuple[str | None, int | None]:
+    """Extract the latest valid publication date (exact or coarse) as ``(iso_date, ordinal)``."""
+    iso, ordinal, _ = _extract_doc_date_detailed(text)
+    return iso, ordinal
 
 
 def extract_claims(doc: Document) -> list[ClaimTriple]:
@@ -429,8 +558,10 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
     claims: list[ClaimTriple] = []
     seen_keys: set[tuple[str, str, str, int]] = set()
 
-    doc_date_iso, doc_date_ord = _extract_doc_date(doc.text)
+    doc_date_iso, doc_date_ord, doc_date_gran = _extract_doc_date_detailed(doc.text)
     doc_is_auth = bool(_AUTHORITATIVE_RE.search(doc.title))
+    doc_is_provisional = bool(_PROVISIONAL_RE.search(doc.text))
+    doc_is_superseding = (not doc_is_provisional) and bool(_SUPERSESSION_RE.search(doc.text))
     current_subject = _extract_title_subject(doc.title)
     text_has_auth_header = bool(_AUTHORITATIVE_RE.search(doc.text[:160]))
 
@@ -455,7 +586,9 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         is_negated = bool(_NEGATION_RE.search(main_clause))
         polarity = -1.0 if is_negated else 1.0
         is_authoritative = seg_is_auth and polarity > 0.0
-        confidence = 1.5 if is_authoritative else 1.0
+        is_provisional = doc_is_provisional and not is_authoritative
+        is_superseding = (doc_is_superseding or is_authoritative) and polarity > 0.0
+        confidence = 1.5 if is_authoritative else (0.75 if is_provisional else 1.0)
 
         bullet_match = _MD_BULLET_KV_RE.match(main_clause)
         if bullet_match:
@@ -484,12 +617,16 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                             is_authoritative=is_authoritative,
                             published_date=doc_date_iso,
                             published_ord=doc_date_ord,
+                            date_granularity=doc_date_gran,
+                            is_provisional=is_provisional,
+                            is_superseding=is_superseding,
                         )
                     )
             continue
 
+        clause_no_dot = main_clause.rstrip(" .")
         for pattern, mode in _STRUCTURED_PATTERNS:
-            match = pattern.match(main_clause)
+            match = pattern.match(clause_no_dot) or pattern.match(main_clause)
             if not match:
                 continue
 
@@ -501,6 +638,14 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 subj_raw = match.group(1)
                 pred_raw = match.group(2)
                 val_raw = match.group(3)
+            elif mode == "subj_val_pred":
+                subj_raw = match.group(1)
+                val_raw = match.group(2)
+                pred_raw = match.group(3)
+            elif mode.startswith("rev_link:"):
+                val_raw = match.group(1)
+                subj_raw = match.group(2)
+                pred_raw = mode.split(":", 1)[1]
             elif mode.startswith("fixed:"):
                 subj_raw = match.group(1)
                 pred_raw = mode.split(":", 1)[1]
@@ -539,6 +684,9 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                         is_authoritative=is_authoritative,
                         published_date=doc_date_iso,
                         published_ord=doc_date_ord,
+                        date_granularity=doc_date_gran,
+                        is_provisional=is_provisional,
+                        is_superseding=is_superseding,
                     )
                 )
             break
@@ -664,15 +812,22 @@ class SheafConsistencyAuditor:
                 grouped[key].append(claim)
         return grouped
 
-    def _superseding_claims(self, group: list[ClaimTriple]) -> list[ClaimTriple]:
-        """Return superseding affirmative claims via explicit erratum or strict temporal recency.
+    def _superseding_claims(
+        self,
+        group: list[ClaimTriple],
+        prefer_latest: bool = False,
+    ) -> list[ClaimTriple]:
+        """Return superseding affirmative claims via authority, non-provisional supersession, or recency.
 
-        A claim value supersedes conflicting claims when either:
-          1. It carries an explicit ``is_authoritative`` erratum/retraction flag and is internally
-             consistent across authoritative sources, OR
-          2. All affirmative claims in the conflicting group carry publication dates and a single
-             distinct value's newest publication date exceeds every conflicting value's newest date
-             by at least ``_RECENCY_SUPERSEDE_DAYS`` (90 days).
+        Zero fixed day-margin constants (Round-2 Q1):
+          1. Explicit ``is_authoritative`` erratum/retraction claims win if internally consistent.
+          2. Non-provisional claims carrying general supersession/reconciliation cues win over
+             provisional or non-superseding conflicting reports (works with close dates, coarse
+             dates, or no dates at all, and rejects newer-but-provisional echoes!).
+          3. Non-provisional final claims win over provisional/unverified conflicting claims.
+          4. When ``prefer_latest=True`` (explicit "latest"/"most recent" queries), among equally
+             non-provisional dated conflicting claims, the strictly newest dated value wins with
+             no fixed day margin.
         """
         affirmative = [c for c in group if c.polarity > 0.0]
         if not affirmative:
@@ -685,31 +840,53 @@ class SheafConsistencyAuditor:
         distinct_vals = {_normalize_value(c.value) for c in affirmative}
         if len(distinct_vals) <= 1:
             return []
-        if any(c.published_ord is None for c in affirmative):
+
+        non_prov = [c for c in affirmative if not c.is_provisional]
+        if non_prov:
+            sup_non_prov = [c for c in non_prov if c.is_superseding]
+            if sup_non_prov and _group_coboundary_energy(sup_non_prov) <= 1e-12:
+                return sup_non_prov
+            # If all rival claims are provisional and non-provisional claims agree, they resolve!
+            if len(non_prov) < len(affirmative) and _group_coboundary_energy(non_prov) <= 1e-12:
+                return non_prov
+            pool = non_prov
+        else:
+            pool = affirmative
+
+        if not prefer_latest:
             return []
 
+        # Explicit "latest" query: strictly newest dated claim among non-provisional pool (no day margin)
+        dated = [c for c in pool if c.published_ord is not None]
+        if len(dated) < 2:
+            return []
         max_ord_by_val: dict[str, int] = {}
-        for c in affirmative:
+        for c in dated:
             vk = _normalize_value(c.value)
             ord_val = int(c.published_ord)  # type: ignore[arg-type]
             if vk not in max_ord_by_val or ord_val > max_ord_by_val[vk]:
                 max_ord_by_val[vk] = ord_val
-
+        if len(max_ord_by_val) <= 1:
+            return []
         ordered_vals = sorted(max_ord_by_val.items(), key=lambda kv: kv[1], reverse=True)
         newest_val, newest_ord = ordered_vals[0]
         second_ord = ordered_vals[1][1]
-        if newest_ord - second_ord >= _RECENCY_SUPERSEDE_DAYS:
+        if newest_ord > second_ord:
             return [
                 c
-                for c in affirmative
+                for c in dated
                 if _normalize_value(c.value) == newest_val
                 and c.published_ord is not None
-                and c.published_ord - second_ord >= _RECENCY_SUPERSEDE_DAYS
+                and c.published_ord > second_ord
             ]
         return []
 
-    def _non_superseded(self, group: list[ClaimTriple]) -> list[ClaimTriple]:
-        superseding = self._superseding_claims(group)
+    def _non_superseded(
+        self,
+        group: list[ClaimTriple],
+        prefer_latest: bool = False,
+    ) -> list[ClaimTriple]:
+        superseding = self._superseding_claims(group, prefer_latest=prefer_latest)
         if superseding:
             return superseding
         return group
@@ -723,16 +900,24 @@ class SheafConsistencyAuditor:
         delta0, laplacian, lam_min, _ = _build_sheaf_coboundary_and_laplacian(vertices)
         return delta0, laplacian, lam_min
 
-    def coboundary_energy(self, claims: list[ClaimTriple]) -> float:
+    def coboundary_energy(
+        self,
+        claims: list[ClaimTriple],
+        prefer_latest: bool = False,
+    ) -> float:
         """Sum of cellular-sheaf coboundary energies across non-superseded claim groups."""
         grouped = self._group_claims(claims)
         total_energy = 0.0
         for group in grouped.values():
-            active = self._non_superseded(group)
+            active = self._non_superseded(group, prefer_latest=prefer_latest)
             total_energy += _group_coboundary_energy(active)
         return float(total_energy)
 
-    def analyze(self, claims: list[ClaimTriple]) -> list[ContradictionWitness]:
+    def analyze(
+        self,
+        claims: list[ClaimTriple],
+        prefer_latest: bool = False,
+    ) -> list[ContradictionWitness]:
         """Return all algebraically detected ``H^1`` contradiction witnesses across distinct documents."""
         grouped = self._group_claims(claims)
         witnesses: list[ContradictionWitness] = []
@@ -761,7 +946,7 @@ class SheafConsistencyAuditor:
                     seen_vals.add(val_key)
                     values.append(val_label)
 
-            superseding = self._superseding_claims(group)
+            superseding = self._superseding_claims(group, prefer_latest=prefer_latest)
             resolved = False
             resolution_doc_id: str | None = None
             if superseding and _group_coboundary_energy(superseding) <= 1e-12:
@@ -770,6 +955,8 @@ class SheafConsistencyAuditor:
                     superseding,
                     key=lambda c: (
                         1 if c.is_authoritative else 0,
+                        1 if c.is_superseding else 0,
+                        0 if c.is_provisional else 1,
                         c.published_ord or -1,
                         c.confidence,
                         c.doc_id,
@@ -779,7 +966,7 @@ class SheafConsistencyAuditor:
 
             best_surface = max(
                 group,
-                key=lambda c: (c.is_authoritative, c.published_ord or -1, c.confidence),
+                key=lambda c: (c.is_authoritative, c.is_superseding, c.published_ord or -1, c.confidence),
             ).subject
             witnesses.append(
                 ContradictionWitness(

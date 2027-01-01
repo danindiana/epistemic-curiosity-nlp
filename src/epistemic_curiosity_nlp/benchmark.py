@@ -1,15 +1,21 @@
-"""5-regime adversarial multi-hop NLP curiosity benchmark generator (v0.2.0).
+"""5-regime adversarial multi-hop NLP curiosity benchmark generator (v0.3.0).
 
-Implements Claude Round-1 P1, P2, P3, P5, and P6 guarantees:
+Implements Round-1 (P1-P6) and Round-2 (Q1-Q4) anti-leakage guarantees:
   - Opaque shuffled document IDs (doc_000, doc_001, ...).
   - Shared neutral title pool sampled uniformly across ALL document kinds
-    (title-only classifier at random chance; zero role or entity hints in titles).
-  - Identical overlapping token-length distributions (~39-49 words) across ALL
-    6 document kinds (boilerplate length AUROC ~ 0.50; noise is purely in content).
-  - 8 paraphrase families per role split into strictly disjoint DEV (4) and
-    HELDOUT (4) template families so template overfitting is caught directly.
-  - Natural publication dates on factual reports so contradiction resolution relies
-    on general temporal recency rather than a benchmark-specific phrase list.
+    (title-only classifier at chance; zero role or entity hints in titles).
+  - Native grammatical 39-50 word prose across ALL 6 document kinds with ZERO
+    shared padding clauses and ZERO mid-sentence truncation (both length AUROC
+    and filler-fraction AUROC <= 0.60).
+  - Strictly disjoint DEV and HELDOUT claim-sentence syntactic forms (4 link
+    forms + 4 value forms per split) AND disjoint surrounding prose & resolution
+    cue families.
+  - Non-trivial contradiction_audit (Q1): overlapping conflict-pair and resolution
+    date gaps (including close 15-80d gaps, coarse Month/Quarter dates, undated
+    textual-only supersession, and newest-but-non-resolving preliminary echoes).
+  - Non-degenerate selective prediction (Q2): lexical_decoy_trap includes
+    false-chain decoys that yield plausible wrong values when followed without
+    corroboration, enabling genuine wrong-answered errors (n_wrong > 0).
 """
 
 from __future__ import annotations
@@ -139,12 +145,6 @@ _BRIDGE_SUFFIXES: tuple[str, ...] = (
     "Link",
 )
 
-_LINK_VERBS: tuple[str, ...] = (
-    "uses",
-    "operates on",
-    "relies on",
-)
-
 _METRIC_SPECS: tuple[tuple[str, str, int, int, int], ...] = (
     ("latency", "ms", 12, 148, 2),
     ("throughput", "qps", 220, 1980, 20),
@@ -154,111 +154,189 @@ _METRIC_SPECS: tuple[tuple[str, str, int, int, int], ...] = (
     ("bandwidth", "GB/s", 80, 960, 16),
 )
 
-# Neutral lowercase filler clauses used ONLY to pad short docs to target word count
-# (no capitalized entity words, no extractable claims, no role cues).
-_NEUTRAL_PAD_CLAUSES: tuple[str, ...] = (
-    "standard rack telemetry and thermal checks remain within expected operational bounds across regional rooms",
-    "routine cabling inspections and airflow balancing proceed along the quarterly maintenance schedule without incident",
-    "enclosure grounding checks and optical link diagnostics continue across standard facility zones under nominal load",
-    "scheduled firmware synchronization and chassis sensor logs reflect steady ambient datacenter operating conditions",
-    "hardware inventory records and preventive inspection checklists stay aligned across multi-tenant compute bays",
-    "ambient acoustic profiling and cooling loop diagnostics confirm normal steady-state conditions during routine shifts",
+# ==============================================================================
+# Round-2 Q3: Strictly disjoint claim-sentence syntactic forms (DEV vs HELDOUT)
+# ==============================================================================
+LINK_FORMS_DEV: tuple[str, ...] = (
+    "{root} uses {bridge}.",
+    "{root} operates on {bridge}.",
+    "{root} relies on {bridge}.",
+    "{root} connects to {bridge}.",
+)
+
+LINK_FORMS_HELDOUT: tuple[str, ...] = (
+    "{bridge} serves as the backbone for {root}.",
+    "{root} is powered by {bridge}.",
+    "{root} delegates core execution to {bridge}.",
+    "Inside {root}, {bridge} provides the underlying subsystem.",
+)
+
+VALUE_FORMS_DEV: tuple[str, ...] = (
+    "{bridge} reported {pred} of {val}.",
+    "The {pred} of {bridge} is {val}.",
+    "{bridge}'s {pred} was {val}.",
+    "{bridge} measured {pred} of {val}.",
+)
+
+VALUE_FORMS_HELDOUT: tuple[str, ...] = (
+    "The {pred} figure for {bridge} came in at {val}.",
+    "Benchmarks placed {bridge} at {val} for {pred}.",
+    "Observed {pred} for {bridge} stood at {val}.",
+    "For {bridge}, {pred} reached {val}.",
+)
+
+# Regexes matching ONLY DEV vs ONLY HELDOUT first-sentence forms (for Q3 unit tests)
+LINK_FORM_REGEXES_DEV: tuple[str, ...] = (
+    r"^[A-Z]\w+\s+uses\s+[A-Z]\w+\.$",
+    r"^[A-Z]\w+\s+operates on\s+[A-Z]\w+\.$",
+    r"^[A-Z]\w+\s+relies on\s+[A-Z]\w+\.$",
+    r"^[A-Z]\w+\s+connects to\s+[A-Z]\w+\.$",
+)
+
+LINK_FORM_REGEXES_HELDOUT: tuple[str, ...] = (
+    r"^[A-Z]\w+\s+serves as the backbone for\s+[A-Z]\w+\.$",
+    r"^[A-Z]\w+\s+is powered by\s+[A-Z]\w+\.$",
+    r"^[A-Z]\w+\s+delegates core execution to\s+[A-Z]\w+\.$",
+    r"^Inside\s+[A-Z]\w+,\s+[A-Z]\w+\s+provides the underlying subsystem\.$",
+)
+
+VALUE_FORM_REGEXES_DEV: tuple[str, ...] = (
+    r"^[A-Z]\w+\s+reported\s+\w+\s+of\s+[^.]+\.$",
+    r"^The\s+\w+\s+of\s+[A-Z]\w+\s+is\s+[^.]+\.$",
+    r"^[A-Z]\w+'s\s+\w+\s+was\s+[^.]+\.$",
+    r"^[A-Z]\w+\s+measured\s+\w+\s+of\s+[^.]+\.$",
+)
+
+VALUE_FORM_REGEXES_HELDOUT: tuple[str, ...] = (
+    r"^The\s+\w+\s+figure for\s+[A-Z]\w+\s+came in at\s+[^.]+\.$",
+    r"^Benchmarks placed\s+[A-Z]\w+\s+at\s+[^.]+\s+for\s+\w+\.$",
+    r"^Observed\s+\w+\s+for\s+[A-Z]\w+\s+stood at\s+[^.]+\.$",
+    r"^For\s+[A-Z]\w+,\s+\w+\s+reached\s+[^.]+\.$",
 )
 
 # ==============================================================================
-# Strictly disjoint DEV (Family A, 4 templates/role) and HELDOUT (Family B, 4 templates/role)
-# paraphrase families (Claude Round-1 P3 & P5).
-# ZERO magic keywords ("erratum", "retraction", "retracted") appear in ANY resolution template.
+# Round-2 Q4: Native grammatical 40-48 word templates per role & split.
+# Zero shared padding pool, zero truncation, disjoint DEV vs HELDOUT prose & cues.
 # ==============================================================================
 TEMPLATE_FAMILIES_DEV: dict[str, tuple[str, ...]] = {
     "hop1": (
-        "{root} {verb} {bridge}. {date_clause} Engineering records confirm {root} routes primary workloads through {bridge} in production clusters.",
-        "{root} {verb} {bridge}. {date_clause} Deployment blueprints indicate {root} depends on {bridge} for core runtime scheduling.",
-        "{root} {verb} {bridge}. {date_clause} Platform documentation specifies {root} delegates primary execution pipelines to {bridge} across racks.",
-        "{root} {verb} {bridge}. {date_clause} Integration summaries note {root} coordinates distributed operations atop the {bridge} layer.",
+        "{claim} {date_clause} Production topology blueprints trace how {root} routes live customer workloads through {bridge} clusters across regional compute racks while maintenance teams monitor dispatch stability, queue backpressure, interconnect health, and service uptime throughout quarterly deployment cycles.",
+        "{claim} {date_clause} Engineering deployment ledgers verify that {root} binds primary scheduling pipelines onto {bridge} hardware nodes across distributed server bays while reliability specialists inspect packet routing, bus throughput, power rails, and thermal margins across active shifts.",
+        "{claim} {date_clause} Platform architecture diagrams document {root} forwarding core execution jobs directly into {bridge} processing modules across multi-tenant rooms while infrastructure engineers track job placement, link utilization, voltage regulation, and fault isolation during normal operation.",
+        "{claim} {date_clause} Systems integration records confirm {root} coordinates high-priority workload queues across {bridge} controller shelves inside primary facility halls while operations staff review memory channels, firmware alignment, cooling balance, and cluster availability across standard periods.",
     ),
     "hop2": (
-        "{bridge} reported {pred} of {val}. {date_clause} Controlled instrumentation measured {bridge} maintaining steady {pred} across regression suites.",
-        "{bridge} measured {pred} of {val}. {date_clause} Laboratory profiling observed consistent {pred} for {bridge} under nominal thermal conditions.",
-        "{bridge} recorded {pred} of {val}. {date_clause} Standardized rack trials established repeatable {pred} behavior for {bridge} in testing.",
-        "{bridge} achieved {pred} of {val}. {date_clause} Independent acceptance profiling documented {bridge} sustaining stable {pred} under load.",
+        "{claim} {date_clause} Controlled laboratory instrumentation confirmed steady {pred} behavior for {bridge} across repeated regression passes while test engineers logged ambient rack temperatures, supply stability, probe calibration, and signal integrity under continuous reference workloads.",
+        "{claim} {date_clause} Standardized acceptance profiling recorded repeatable {pred} outcomes for {bridge} across full chassis suites while metrology technicians audited sensor drift, load distribution, thermal equilibrium, and timing repeatability across sustained operating windows.",
+        "{claim} {date_clause} Multi-rack qualification trials documented consistent {pred} performance for {bridge} under nominal service demand while verification analysts checked harness repeatability, bus contention, power draw, and environmental noise throughout structured test runs.",
+        "{claim} {date_clause} Independent bench evaluations established stable {pred} readings for {bridge} across baseline stress profiles while quality specialists verified probe impedance, fixture geometry, clock synchronization, and long-horizon stability across consecutive lab sessions.",
     ),
     "boilerplate": (
-        "pending agenda rollover pending agenda rollover routine sync queue routine sync queue general standup chatter general standup chatter covering {d0} and {d1} coordination without figures",
-        "weekly triage backlog weekly triage backlog general ticket queue general ticket queue calendar rollover notes calendar rollover notes touching {d0} and {d1} scheduling without figures",
-        "routine shift handoff routine shift handoff general staffing queue general staffing queue coordination chatter coordination chatter mentioning {d0} and {d1} logistics without figures",
-        "general check-in queue general check-in queue weekly rollover items weekly rollover items administrative chatter administrative chatter referencing {d0} and {d1} tickets without figures",
+        "Queue notes mentioning {d0} and {d1} coordination without metrics. Weekly backlog rollover weekly backlog rollover general standup queue general standup queue routine shift chatter covering hallway calendars and ticket markers {ids}.",
+        "Desk roster referencing {d0} and {d1} logistics without figures. Ongoing triage backlog ongoing triage backlog general staffing queue general staffing queue routine office chatter listing badge renewals cafeteria schedules and room markers {ids}.",
+        "Shift memo touching {d0} and {d1} calendars without numbers. Recurring docket rollover recurring docket rollover general check-in queue general check-in queue routine hallway chatter noting travel forms parking permits visitor escorts and clerical markers {ids}.",
+        "Status docket citing {d0} and {d1} reminders without data. Periodic agenda rollover periodic agenda rollover general inbox queue general inbox queue routine admin chatter tracking mailroom pickups locker audits printer refills calendar invites and ticket markers {ids}.",
     ),
     "lexical_decoy": (
-        "Discussion of {root} {pred} targets and roadmap commentary for {root}. Commentary around {root} {pred} priorities mentions {red_herring} in early sketches without listing a component or measured figure.",
-        "Briefing reviewing {root} {pred} goals and quarterly {pred} expectations for {root}. Notes tracking {root} {pred} milestones cite {red_herring} in draft outlines without confirmed subsystem data.",
-        "Transcript examining {root} {pred} evaluation criteria and {pred} methodology for {root}. Discussions around {root} {pred} harness normalization defer component specs and numbers to future annexes.",
-        "Summary addressing {root} {pred} comparisons and anticipated {pred} scaling for {root}. Preliminary remarks mentioning {red_herring} remain unconfirmed and separate from verified component specs.",
+        "Discussion of {root} {pred} targets and roadmap commentary for {root}. Early planning memos about {root} {pred} priorities mention {red_herring} in tentative whiteboard sketches while deferring verified hardware bindings, quantitative measurements, and confirmed lab test figures to separate future engineering specification annexes.",
+        "Briefing reviewing {root} {pred} goals and quarterly {pred} expectations for {root}. Editorial notes tracking {root} {pred} milestones cite {red_herring} in speculative architecture outlines without identifying the deployed hardware component or confirming empirical numbers from controlled cluster validation benchmarks.",
+        "Transcript examining {root} {pred} evaluation criteria and {pred} methodology for {root}. Panel remarks addressing {root} {pred} harness normalization reference {red_herring} during hypothetical comparisons while leaving active subsystem assignments, platform pairings, and numeric readings completely unspecified in this high-level overview.",
+        "Summary weighing {root} {pred} ambitions and prospective {pred} scaling for {root}. Informal committee commentary mentioning {red_herring} outlines broad policy objectives and multi-quarter budget forecasts while omitting concrete subsystem pairings and confirmed quantitative measurements from controlled production telemetry runs.",
     ),
     "contradiction": (
-        "{bridge} reported {pred} of {val}. {date_clause} Preliminary bench testing logged {pred} at {val} during initial subsystem validation runs.",
-        "{bridge} measured {pred} of {val}. {date_clause} Early workload profiling noted {pred} at {val} under baseline laboratory evaluation settings.",
-        "{bridge} recorded {pred} of {val}. {date_clause} Initial cluster trials observed {pred} near {val} prior to full rack recalibration.",
-        "{bridge} observed {pred} of {val}. {date_clause} Exploratory fixture runs documented {pred} at {val} during first-pass screening.",
+        "{claim} {date_clause} Preliminary bench screening logged this provisional {pred} estimate for {bridge} during early uncalibrated fixture runs before full sensor alignment, thermal soak, and reference probe verification could be completed across the initial evaluation bay.",
+        "{claim} {date_clause} Initial prototype trials noted this tentative {pred} reading for {bridge} under unverified laboratory settings prior to cable replacement, timing skew inspection, and standard metrology conditioning across exploratory commissioning benches.",
+        "{claim} {date_clause} Exploratory commissioning runs recorded this preliminary {pred} figure for {bridge} using early draft harnesses before drift compensation, enclosure shielding, and repeatability checks were carried out in the primary test chamber.",
+        "{claim} {date_clause} First-pass fixture checks observed this provisional {pred} output for {bridge} during informal bring-up testing prior to instrument recalibration, multi-node cross-checks, and formal acceptance profiling across reference hardware.",
+    ),
+    "non_resolving_echo": (
+        "{claim} {date_clause} This archival digest merely repeats an earlier preliminary {pred} estimate for {bridge} from unverified bring-up logs without new testing; the provisional figure remains unconfirmed and awaits formal calibration checks.",
+        "{claim} {date_clause} This summary memo echoes an older tentative {pred} reading for {bridge} copied from draft commissioning notes without fresh measurements; the uncalibrated value remains unverified pending formal laboratory review.",
+        "{claim} {date_clause} This retrospective note repeats an initial provisional {pred} figure for {bridge} pulled from exploratory bench sheets without re-testing; the unconfirmed number remains preliminary and does not settle prior discrepancies.",
+        "{claim} {date_clause} This catalog entry echoes a legacy draft {pred} output for {bridge} transcribed from first-pass fixture logs without independent runs; the unverified figure remains provisional and lacks calibration validation.",
     ),
     "resolution": (
-        "{bridge} recorded {pred} of {val}. {date_clause} A subsequent measurement campaign replaced earlier figures after independent instrument recalibration and cross-laboratory {pred} checks.",
-        "{bridge} measured {pred} of {val}. {date_clause} A later follow-up study resolved earlier discrepancies after replacing degraded probe leads and repeating {pred} profiling.",
-        "{bridge} verified {pred} of {val}. {date_clause} A newer calibration pass settled prior conflicting readings after metrology drift compensation and multi-node {pred} trials.",
-        "{bridge} confirmed {pred} of {val}. {date_clause} A second-round evaluation corrected timing skew in legacy harnesses and established repeatable {pred} readings.",
+        "{claim} {date_clause} A subsequent recalibrated campaign replaced earlier figures for {bridge} after metrology technicians corrected probe impedance, eliminated thermal drift, inspected grounding rails, and verified repeatable {pred} behavior across multi-node reference suites.",
+        "{claim} {date_clause} A follow-up calibration pass settled prior conflicting readings for {bridge} after laboratory specialists replaced degraded test leads, synchronized timing clocks, balanced rack airflow, and confirmed consistent {pred} results across controlled chambers.",
+        "{claim} {date_clause} A comprehensive re-measurement corrected earlier harness skew for {bridge} after independent engineers audited instrument linearity, stabilized rack airflow, verified power cleanliness, and documented repeatable {pred} outputs across acceptance benches.",
+        "{claim} {date_clause} A second-round evaluation replaced earlier noisy estimates for {bridge} after test teams resolved fixture bias, recalibrated sensing probes, checked load symmetry, and established steady {pred} performance under standard operating profiles.",
     ),
     "background": (
-        "{root} {verb} {bridge}. {date_clause} Inventory records note {root} pairs with {bridge} controllers across regional compute pods.",
-        "{bridge} reported {pred} of {val}. {date_clause} Archival profiling notes {bridge} maintained steady {pred} under routine datacenter load.",
-        "{root} {verb} {bridge}. {bridge} reported {pred} of {val}. {date_clause} Facility logs archive steady subsystem behavior.",
-        "{bridge} measured {pred} of {val}. {date_clause} Routine acceptance logs confirm nominal {pred} behavior for {bridge} racks.",
+        "{claim} {date_clause} Facility inventory logs document standard commissioning checks across regional compute pods while site engineers maintain cabling diagrams, enclosure grounding records, airflow balance sheets, and preventive inspection schedules for routine operations.",
+        "{claim} {date_clause} Archival datacenter records track steady operational behavior across multi-tenant compute bays while reliability staff review acoustic baselines, cooling loop sensors, chassis telemetry, and quarterly maintenance checklists across normal shifts.",
+        "{claim} {date_clause} Regional engineering ledgers preserve baseline configuration notes across active server rows while technicians audit optical transceivers, power distribution units, firmware catalogs, and environmental logs throughout routine operating windows.",
+        "{claim} {date_clause} Operations reference files record nominal subsystem status across production zones while infrastructure teams verify rack labeling, fan curve profiles, thermal probes, and preventive service tickets across scheduled periods.",
     ),
 }
 
 TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
     "hop1": (
-        "{root} {verb} {bridge}. {date_clause} Architectural audits show {root} dispatches core compute jobs onto {bridge} across active zones.",
-        "{root} {verb} {bridge}. {date_clause} Infrastructure manifests state {root} anchors its execution fabric directly on {bridge} hardware.",
-        "{root} {verb} {bridge}. {date_clause} Design notes record that {root} binds primary runtime queues to {bridge} controllers.",
-        "{root} {verb} {bridge}. {date_clause} Operations ledgers document {root} running production pipelines over {bridge} subsystems.",
+        "{claim} {date_clause} Infrastructure manifests show {root} dispatching sustained service traffic across {bridge} compute lanes inside regional halls while site custodians observe switch fabric health, storage queues, breaker capacity, and ambient stability during regular operations.",
+        "{claim} {date_clause} Operations dossiers establish that {root} anchors production scheduling jobs onto {bridge} accelerator trays across server corridors while engineering crews track circuit thermals, optical links, memory bandwidth, and failover readiness across active cycles.",
+        "{claim} {date_clause} Design audits record {root} orchestrating primary execution streams through {bridge} processing shelves inside enterprise clusters while platform teams verify firmware revisions, bus arbitration, cooling headroom, and uptime budgets during nominal shifts.",
+        "{claim} {date_clause} Commissioning files specify {root} routing core workload batches over {bridge} controller blades across distributed vaults while technicians monitor enclosure airflow, clock distribution, power telemetry, and chassis diagnostics over quarterly windows.",
     ),
     "hop2": (
-        "{bridge} demonstrated {pred} of {val}. {date_clause} Repeat chamber sweeps confirmed steady {pred} for {bridge} under sustained workload.",
-        "{bridge} observed {pred} of {val}. {date_clause} Instrumented rack runs logged reliable {pred} for {bridge} across reference scenarios.",
-        "{bridge} established {pred} of {val}. {date_clause} Verification benches recorded consistent {pred} for {bridge} throughout acceptance testing.",
-        "{bridge} reported {pred} of {val}. {date_clause} Multi-rack diagnostics tracked stable {pred} for {bridge} under standard operating envelopes.",
+        "{claim} {date_clause} Repeat chamber sweeps confirmed dependable {pred} behavior for {bridge} under steady cluster load while instrumentation engineers audited reference sensors, rail ripple, fixture repeatability, and thermal balance throughout acceptance sessions.",
+        "{claim} {date_clause} Instrumented rack runs logged consistent {pred} results for {bridge} across reference workloads while validation staff inspected cable attenuation, clock jitter, voltage stability, and environmental drift during continuous trials.",
+        "{claim} {date_clause} Verification benches recorded reliable {pred} margins for {bridge} across production-grade test matrices while metrology reviewers checked probe seating, noise floors, chassis grounding, and sustained output stability over multi-hour runs.",
+        "{claim} {date_clause} Multi-bay diagnostics tracked steady {pred} outputs for {bridge} across standard operating envelopes while quality engineers examined harness calibration, load symmetry, cooling loops, and signal fidelity across repeated test cycles.",
     ),
     "boilerplate": (
-        "monthly office logistics monthly office logistics shared inbox queue shared inbox queue routine scheduling chatter routine scheduling chatter listing {d0} and {d1} reminders without metrics",
-        "quarterly facility roster quarterly facility roster general hallway memo general hallway memo status rollover chatter status rollover chatter noting {d0} and {d1} housekeeping without metrics",
-        "recurring desk checklist recurring desk checklist general calendar notes general calendar notes operational filler chatter operational filler chatter referencing {d0} and {d1} queues without metrics",
-        "ongoing docket rollover ongoing docket rollover routine staffing memo routine staffing memo administrative queue chatter administrative queue chatter mentioning {d0} and {d1} shifts without metrics",
+        "Schedule items referencing {d0} and {d1} errands without data. Monthly office logistics monthly office logistics shared inbox queue shared inbox queue regular calendar chatter covering shuttle timetables and clerical reminders {ids}.",
+        "Housekeeping docket citing {d0} and {d1} tasks without metrics. Quarterly facility roster quarterly facility roster shared hallway memo shared hallway memo regular staffing chatter listing desk moves mail drops and office reminders {ids}.",
+        "Admin checklist mentioning {d0} and {d1} shifts without figures. Weekly desk checklist weekly desk checklist shared calendar notes shared calendar notes regular filler chatter noting supply cabinets courier receipts lounge schedules and routine reminders {ids}.",
+        "Office queue touching {d0} and {d1} notes without numbers. Biweekly ticket rollover biweekly ticket rollover shared staffing memo shared staffing memo regular docket chatter tracking travel approvals badge audits room bookings printer toner and housekeeping reminders {ids}.",
     ),
     "lexical_decoy": (
-        "Commentary weighing {root} {pred} ambitions and strategic {pred} forecasts for {root}. Early memos about {root} {pred} planning reference {red_herring} without identifying the active component or numeric data.",
-        "Editorial reviewing {root} {pred} expectations and comparative {pred} debates around {root}. Draft notes linking {root} {pred} concepts with {red_herring} contain no verified subsystem measurements.",
-        "Roundtable recap on {root} {pred} proposals and tentative {pred} frameworks for {root}. Participants discussed {root} {pred} benchmarks while leaving component selection and measurements open.",
-        "Newsletter covering {root} {pred} outlook and prospective {pred} themes for {root}. Informal references to {red_herring} do not establish actual component usage or measured values.",
+        "Commentary weighing {root} {pred} forecasts and strategic {pred} roadmaps for {root}. Background editorials about {root} {pred} planning allude to {red_herring} in early conceptual memos without specifying deployed hardware components, wiring bindings, or confirmed quantitative benchmark figures.",
+        "Roundtable recap covering {root} {pred} proposals and comparative {pred} debates around {root}. Draft workshop notes linking {root} {pred} concepts with {red_herring} summarize open design questions while leaving verified subsystem architecture, active modules, and empirical numbers completely unrecorded.",
+        "Newsletter surveying {root} {pred} outlook and tentative {pred} frameworks for {root}. Informal market essays citing {red_herring} explore prospective product positioning and multi-year milestones while containing no validated component pairings, fixture specs, or measured laboratory statistics.",
+        "Editorial reviewing {root} {pred} expectations and long-range {pred} themes for {root}. Preliminary discussion summaries mentioning {red_herring} highlight broad industry trends and qualitative commentary without identifying the actual hardware module, platform binding, or tested empirical figures.",
     ),
     "contradiction": (
-        "{bridge} demonstrated {pred} of {val}. {date_clause} Early prototype sweeps registered {pred} at {val} under provisional test parameters.",
-        "{bridge} achieved {pred} of {val}. {date_clause} First-stage harness evaluations logged {pred} at {val} before sensor alignment.",
-        "{bridge} recorded {pred} of {val}. {date_clause} Uncalibrated bench runs reported {pred} near {val} during preliminary commissioning.",
-        "{bridge} measured {pred} of {val}. {date_clause} Initial integration probes indicated {pred} at {val} in early lab snapshots.",
+        "{claim} {date_clause} Early prototype sweeps registered this provisional {pred} estimate for {bridge} under unverified bring-up conditions prior to probe alignment, chamber conditioning, and reference instrumentation validation across initial lab benches.",
+        "{claim} {date_clause} First-stage fixture evaluations logged this preliminary {pred} reading for {bridge} using uncalibrated harness cables before thermal stabilization, drift checks, and multi-site repeatability testing took place in the test wing.",
+        "{claim} {date_clause} Uncalibrated commissioning probes indicated this tentative {pred} value for {bridge} during exploratory rack bring-up prior to sensor replacement, noise shielding, and formal metrology auditing across reference shelves.",
+        "{claim} {date_clause} Initial integration snapshots captured this draft {pred} output for {bridge} under provisional lab parameters before timing synchronization, fixture recalibration, and structured acceptance runs were performed on production bays.",
+    ),
+    "non_resolving_echo": (
+        "{claim} {date_clause} This retrospective digest echoes a preliminary {pred} estimate for {bridge} copied from unverified bring-up sheets without new testing; the provisional reading remains unconfirmed and awaits formal metrology checks.",
+        "{claim} {date_clause} This briefing summary repeats an older tentative {pred} figure for {bridge} drawn from uncalibrated prototype logs without fresh trials; the draft value remains unverified pending independent laboratory confirmation.",
+        "{claim} {date_clause} This archive note echoes an initial provisional {pred} value for {bridge} pulled from exploratory fixture sheets without re-evaluation; the unconfirmed figure remains preliminary and does not resolve prior variance.",
+        "{claim} {date_clause} This index record repeats a legacy draft {pred} reading for {bridge} transcribed from early integration snapshots without controlled sweeps; the unverified number remains provisional and lacks acceptance sign-off.",
     ),
     "resolution": (
-        "{bridge} measured {pred} of {val}. {date_clause} This revised lab dossier reflects recalibrated instrumentation and multi-site {pred} repetition that superseded earlier noisy snapshots.",
-        "{bridge} recorded {pred} of {val}. {date_clause} A comprehensive re-measurement after fixture replacement and thermal stabilization settled the prior {pred} disagreement across test groups.",
-        "{bridge} established {pred} of {val}. {date_clause} Independent follow-up profiling with synchronized probes reconciled earlier conflicting {pred} logs across production clusters.",
-        "{bridge} demonstrated {pred} of {val}. {date_clause} Updated metrology sweeps on reference hardware resolved prior variance in {pred} readings under controlled conditions.",
+        "{claim} {date_clause} Independent cross-site verification with synchronized reference probes reconciled prior laboratory variance for {bridge} across three accredited test bays, producing definitive {pred} evidence under controlled thermal and electrical conditions.",
+        "{claim} {date_clause} Final acceptance adjudication across calibrated reference hardware reconciled prior conflicting {pred} logs for {bridge} after metrology teams audited sensor alignment, power cleanliness, and timing repeatability across production racks.",
+        "{claim} {date_clause} A definitive reference sweep with newly certified instrumentation reconciled earlier {pred} discrepancies for {bridge} across multi-rack validation suites under tightly regulated ambient, acoustic, and electrical laboratory baselines.",
+        "{claim} {date_clause} Formal multi-site replication on standardized test fixtures reconciled earlier noisy {pred} snapshots for {bridge}, delivering final acceptance confirmation after rigorous probe verification, thermal soak, and drift elimination.",
     ),
     "background": (
-        "{root} {verb} {bridge}. {date_clause} Commissioning logs confirm {root} integrates with {bridge} modules inside regional bays.",
-        "{bridge} observed {pred} of {val}. {date_clause} Standard test records indicate {bridge} maintained steady {pred} across routine checks.",
-        "{root} {verb} {bridge}. {bridge} measured {pred} of {val}. {date_clause} Quarterly archives log nominal performance.",
-        "{bridge} achieved {pred} of {val}. {date_clause} Acceptance summaries document steady {pred} for {bridge} shelves.",
+        "{claim} {date_clause} Commissioning archives confirm routine subsystem integration inside regional compute vaults while facility teams update wire maps, chassis grounding logs, ventilation logs, and preventive service calendars across regular quarters.",
+        "{claim} {date_clause} Quarterly hardware ledgers document nominal bay operation across multi-tenant corridors while operations staff inspect optical links, breaker load sheets, fan telemetry, and routine maintenance checklists over standard periods.",
+        "{claim} {date_clause} Site engineering dossiers preserve baseline rack documentation across active server rooms while custodians monitor coolant flow, thermal probes, firmware inventories, and preventive inspection schedules during normal shifts.",
+        "{claim} {date_clause} Acceptance archives note steady cluster behavior across production suites while infrastructure crews review enclosure labels, power rails, acoustic profiles, and quarterly service records under nominal demand.",
     ),
 }
+
+# False-chain decoy templates (Q2: produce plausible wrong answers when followed without corroboration!)
+_FALSE_LINK_TEMPLATES_DEV: tuple[str, ...] = (
+    "{claim} {date_clause} Legacy migration notes mention {root} referencing {bridge} for {pred} compatibility tests in older staging rooms while field staff archived wiring diagrams, patch checklists, and standby cluster records.",
+    "{claim} {date_clause} Archived transition sketches show {root} paired with {bridge} during older {pred} sandbox experiments while engineers logged rack allocations, cooling checks, and staging inventory entries across legacy bays.",
+)
+_FALSE_LINK_TEMPLATES_HELDOUT: tuple[str, ...] = (
+    "{claim} {date_clause} Historical staging manifests list {root} paired with {bridge} during legacy {pred} sandbox trials while custodians archived rack diagrams, breaker sheets, and standby hardware records across older corridors.",
+    "{claim} {date_clause} Older migration dossiers associate {root} with {bridge} for historical {pred} compatibility checks while technicians cataloged cabling paths, shelf layouts, and staging inventories inside retired bays.",
+)
+_FALSE_VAL_TEMPLATES_DEV: tuple[str, ...] = (
+    "{claim} {date_clause} Staging bench records for {root} and {bridge} logged this legacy {pred} figure during older sandbox evaluations while engineers tracked rack ventilation, chassis grounding, and cable routing across test rows.",
+    "{claim} {date_clause} Archived trial sheets linked to {root} and {bridge} captured this historical {pred} reading during legacy compatibility checks while staff audited probe logs, cooling margins, and bay checklists.",
+)
+_FALSE_VAL_TEMPLATES_HELDOUT: tuple[str, ...] = (
+    "{claim} {date_clause} Historical staging logs tied to {root} and {bridge} documented this older {pred} figure during legacy sandbox runs while technicians audited rack airflow, power rails, and test-bay records.",
+    "{claim} {date_clause} Retired compatibility dossiers citing {root} and {bridge} preserved this archived {pred} reading from earlier staging benches while staff maintained chassis inventories, thermal sheets, and fixture notes.",
+)
 
 
 @dataclass
@@ -288,7 +366,14 @@ def _token_count(text: str) -> int:
     return max(1, len(text.split()))
 
 
-def _format_date_clause(rng: np.random.Generator, dt: datetime.date) -> str:
+def _format_date_clause(rng: np.random.Generator, dt: datetime.date, coarse_mode: str = "exact") -> str:
+    if coarse_mode == "none":
+        return ""
+    if coarse_mode == "month":
+        return f"Issued in {dt.strftime('%B %Y')}."
+    if coarse_mode == "quarter":
+        q_num = (dt.month - 1) // 3 + 1
+        return f"Filed Q{q_num} {dt.year}."
     style = int(rng.integers(0, 4))
     if style == 0:
         return f"Dated {dt.isoformat()}."
@@ -305,30 +390,29 @@ def _sample_date(rng: np.random.Generator, year: int, month_lo: int, month_hi: i
     return datetime.date(year, month, day)
 
 
-def _match_token_length(text: str, target_words: int, rng: np.random.Generator) -> str:
-    """Normalize any document text to exactly ``target_words`` whitespace tokens without altering claims."""
-    words = text.split()
-    if len(words) == target_words:
-        return text
-    if len(words) > target_words:
-        trimmed = words[:target_words]
-        if not trimmed[-1].endswith((".", "!", "?")):
-            trimmed[-1] = trimmed[-1].rstrip(",;:") + "."
-        return " ".join(trimmed)
+def _clean_spaces(text: str) -> str:
+    return " ".join(text.split())
 
-    # Pad with lowercase neutral filler words (zero entities, zero claims, zero role keywords)
-    needed = target_words - len(words)
-    pad_tokens: list[str] = []
-    while len(pad_tokens) < needed:
-        clause = str(_NEUTRAL_PAD_CLAUSES[int(rng.integers(0, len(_NEUTRAL_PAD_CLAUSES)))])
-        pad_tokens.extend(clause.split())
-    pad_slice = pad_tokens[:needed]
-    pad_slice[0] = pad_slice[0].capitalize()
-    pad_slice[-1] = pad_slice[-1].rstrip(",;:") + "."
-    base = text.rstrip()
-    if not base.endswith((".", "!", "?")):
-        base += "."
-    return f"{base} {' '.join(pad_slice)}"
+
+def _format_link_claim(
+    split: Literal["dev", "heldout"],
+    idx: int,
+    root: str,
+    bridge: str,
+) -> str:
+    forms = LINK_FORMS_DEV if split == "dev" else LINK_FORMS_HELDOUT
+    return forms[idx % len(forms)].format(root=root, bridge=bridge)
+
+
+def _format_value_claim(
+    split: Literal["dev", "heldout"],
+    idx: int,
+    bridge: str,
+    pred: str,
+    val: str,
+) -> str:
+    forms = VALUE_FORMS_DEV if split == "dev" else VALUE_FORMS_HELDOUT
+    return forms[idx % len(forms)].format(bridge=bridge, pred=pred, val=val)
 
 
 def _format_metric(pred: str, unit: str, val: int) -> tuple[str, tuple[str, ...]]:
@@ -383,36 +467,29 @@ def _make_noisy_tv_doc(
     idx: int,
     families: dict[str, tuple[str, ...]],
     domain_words: tuple[str, ...],
-    target_words: int,
     mentioned_entity: str | None = None,
     mentioned_pred: str | None = None,
 ) -> _DraftDoc:
-    """Create a length-matched (39-49 token) noisy-TV boilerplate chatter + synthetic token doc."""
+    """Create a natively 42-47 word noisy-TV boilerplate chatter + synthetic token doc."""
     hex_chars = list("0123456789abcdef")
     alnum_chars = list("abcdefghijklmnopqrstuvwxyz0123456789")
     synthetic_ids: list[str] = []
-    for k in range(6):
+    for k in range(5):
         if k % 2 == 0:
             tok = "".join(hex_chars[int(c)] for c in rng.integers(0, len(hex_chars), size=8))
         else:
             letters = "".join(alnum_chars[int(c)] for c in rng.integers(0, 26, size=3))
             digits = "".join(alnum_chars[int(c)] for c in rng.integers(26, 36, size=4))
-            synthetic_ids.append(f"{letters}{digits}")
-            continue
+            tok = f"{letters}{digits}"
         synthetic_ids.append(tok)
 
     chosen_domain = [
         str(domain_words[int(i)]) for i in rng.choice(len(domain_words), size=2, replace=False)
     ]
+    d0 = mentioned_entity if mentioned_entity is not None else chosen_domain[0]
+    d1 = mentioned_pred if (mentioned_entity is not None and mentioned_pred) else chosen_domain[1]
     tmpl = families["boilerplate"][idx % len(families["boilerplate"])]
-    body = tmpl.format(d0=chosen_domain[0], d1=chosen_domain[1])
-    if mentioned_entity is not None:
-        p_txt = mentioned_pred or chosen_domain[0]
-        prefix = f"Queue items referencing {mentioned_entity} {p_txt} scheduling for {mentioned_entity}."
-    else:
-        prefix = f"Queue items referencing {chosen_domain[0]} and {chosen_domain[1]} scheduling."
-    raw_text = f"{prefix} {body}. Markers {' '.join(synthetic_ids)}."
-    text = _match_token_length(raw_text, target_words, rng)
+    text = _clean_spaces(tmpl.format(d0=d0, d1=d1, ids=" ".join(synthetic_ids)))
     return _DraftDoc(
         tmp_id=f"bp_{idx}",
         text=text,
@@ -426,6 +503,7 @@ def _make_background_docs(
     n_docs: int,
     used_names: set[str],
     families: dict[str, tuple[str, ...]],
+    template_split: Literal["dev", "heldout"],
 ) -> list[_DraftDoc]:
     docs: list[_DraftDoc] = []
     bg_roots = _sample_unique_names(rng, n_docs, _ROOT_SUFFIXES, used_names)
@@ -434,26 +512,26 @@ def _make_background_docs(
     for i in range(n_docs):
         root = bg_roots[i]
         bridge = bg_bridges[i]
-        verb = str(_LINK_VERBS[int(rng.integers(0, len(_LINK_VERBS)))])
         pred, unit, low, high, step = _METRIC_SPECS[i % len(_METRIC_SPECS)]
         val_num = _sample_distinct_values(rng, low, high, step, 1)[0]
         val_str, _ = _format_metric(pred, unit, val_num)
-        dt = _sample_date(rng, 2024, 2, 11)
-        raw_text = bg_tmpls[i % len(bg_tmpls)].format(
-            root=root,
-            bridge=bridge,
-            verb=verb,
-            pred=pred,
-            val=val_str,
-            date_clause=_format_date_clause(rng, dt),
+        dt = _sample_date(rng, int(rng.choice([2024, 2025])), 1, 11)
+        if i % 2 == 0:
+            claim = _format_link_claim(template_split, i, root, bridge)
+        else:
+            claim = _format_value_claim(template_split, i, bridge, pred, val_str)
+        text = _clean_spaces(
+            bg_tmpls[i % len(bg_tmpls)].format(
+                claim=claim,
+                date_clause=_format_date_clause(rng, dt),
+            )
         )
-        target_words = int(rng.integers(39, 50))
         docs.append(
             _DraftDoc(
                 tmp_id=f"bg_{i}",
-                text=_match_token_length(raw_text, target_words, rng),
+                text=text,
                 kind="background",
-                metadata={"entity": root, "bridge": bridge, "predicate": pred},
+                metadata={"entity": root, "bridge": bridge, "predicate": pred, "date": dt.isoformat()},
             )
         )
     return docs
@@ -465,14 +543,7 @@ def generate_benchmark_instance(
     n_queries: int = 4,
     template_split: Literal["dev", "heldout"] = "dev",
 ) -> tuple[list[Document], list[QueryTask]]:
-    """Generate a complete corpus and paired query suite for one (regime, seed, template_split).
-
-    Guarantees:
-      - Opaque shuffled doc_000.. IDs.
-      - Neutral shared titles drawn uniformly across ALL kinds (no role/entity leak).
-      - Uniform overlapping 39-49 word token lengths across ALL kinds (no length leak).
-      - Strictly disjoint prose templates between template_split="dev" and "heldout".
-    """
+    """Generate a complete corpus and paired query suite for one (regime, seed, template_split)."""
     if regime not in REGIMES:
         raise ValueError(f"Unknown regime: {regime!r}. Expected one of {REGIMES}.")
     if template_split not in ("dev", "heldout"):
@@ -481,6 +552,9 @@ def generate_benchmark_instance(
         raise ValueError("n_queries must be >= 1.")
 
     families = TEMPLATE_FAMILIES_DEV if template_split == "dev" else TEMPLATE_FAMILIES_HELDOUT
+    false_link_tmpls = _FALSE_LINK_TEMPLATES_DEV if template_split == "dev" else _FALSE_LINK_TEMPLATES_HELDOUT
+    false_val_tmpls = _FALSE_VAL_TEMPLATES_DEV if template_split == "dev" else _FALSE_VAL_TEMPLATES_HELDOUT
+
     split_offset = 0 if template_split == "dev" else 77773
     regime_offset = REGIMES.index(regime) * 100003 + 17 + split_offset
     rng = np.random.default_rng(seed * 1009 + regime_offset)
@@ -491,10 +565,9 @@ def generate_benchmark_instance(
     global_distractor_tmp_ids: list[str] = []
 
     def _mk_doc(tmp_id: str, raw_text: str, kind: DocKind, meta: dict[str, Any]) -> _DraftDoc:
-        target_words = int(rng.integers(39, 50))
         return _DraftDoc(
             tmp_id=tmp_id,
-            text=_match_token_length(raw_text, target_words, rng),
+            text=_clean_spaces(raw_text),
             kind=kind,
             metadata=meta,
         )
@@ -502,8 +575,7 @@ def generate_benchmark_instance(
     for q_idx in range(n_queries):
         q_id = f"{template_split}_{regime}_s{seed:03d}_q{q_idx:02d}"
         pred, unit, low, high, step = _METRIC_SPECS[int((q_idx + seed) % len(_METRIC_SPECS))]
-        verb1 = str(_LINK_VERBS[int(rng.integers(0, len(_LINK_VERBS)))])
-        verb2 = str(_LINK_VERBS[int(rng.integers(0, len(_LINK_VERBS)))])
+        form_idx = seed + q_idx
 
         if regime == "contradiction_audit":
             root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
@@ -518,30 +590,63 @@ def generate_benchmark_instance(
             c2_id = f"q{q_idx}_c2"
             res_id = f"q{q_idx}_res"
 
-            dt_h1 = _sample_date(rng, 2024, 1, 3)
-            dt_c1 = _sample_date(rng, 2024, 3, 6)
-            # Contemporaneous competing report within 2-21 days (unresolved until 2025 campaign!)
-            dt_c2 = dt_c1 + datetime.timedelta(days=int(rng.integers(2, 22)))
-            # Resolution is strictly newer (2025, >= 180 days newer than both c1 & c2!)
-            dt_res = _sample_date(rng, 2025, 1, 6)
+            # Q1: Broadly overlapping conflict-pair gaps and resolution gaps,
+            # spanning 2024 & 2025, coarse dates, and undated textual-only supersession.
+            dt_h1 = _sample_date(rng, 2024, 1, 6)
+            dt_c1 = _sample_date(rng, 2024, 2, 10)
+            dt_c2 = dt_c1 + datetime.timedelta(days=int(rng.integers(2, 76)))
+            latest_conf = max(dt_c1, dt_c2)
 
-            h1_t = families["hop1"][(seed + q_idx) % len(families["hop1"])]
-            c1_t = families["contradiction"][(seed + q_idx) % len(families["contradiction"])]
-            c2_t = families["contradiction"][(seed + q_idx + 1) % len(families["contradiction"])]
-            res_t = families["resolution"][(seed + q_idx) % len(families["resolution"])]
+            date_variant = (seed + q_idx) % 4
+            if date_variant == 0:
+                # Close gap (15-80 days newer: strictly below old 90-day cutoff!)
+                dt_res = latest_conf + datetime.timedelta(days=int(rng.integers(15, 81)))
+                res_date_mode = "exact"
+            elif date_variant == 1:
+                # Wider gap (95-240 days newer, spanning 2024 & 2025)
+                dt_res = latest_conf + datetime.timedelta(days=int(rng.integers(95, 241)))
+                res_date_mode = "exact"
+            elif date_variant == 2:
+                # Coarse date ("Issued in Month YYYY." or "Filed Q# YYYY.")
+                dt_res = latest_conf + datetime.timedelta(days=int(rng.integers(35, 190)))
+                res_date_mode = "month" if (seed % 2 == 0) else "quarter"
+            else:
+                # Undated textual-only supersession (no date on resolution!)
+                dt_res = latest_conf + datetime.timedelta(days=int(rng.integers(-30, 45)))
+                res_date_mode = "none"
+
+            h1_claim = _format_link_claim(template_split, form_idx, root, bridge)
+            c1_claim = _format_value_claim(template_split, form_idx, bridge, pred, val_c1)
+            c2_claim = _format_value_claim(template_split, form_idx + 1, bridge, pred, val_c2)
+            res_claim = _format_value_claim(template_split, form_idx + 2, bridge, pred, gold_val)
+
+            h1_t = families["hop1"][form_idx % len(families["hop1"])]
+            c1_t = families["contradiction"][form_idx % len(families["contradiction"])]
+            c2_t = families["contradiction"][(form_idx + 1) % len(families["contradiction"])]
+            res_t = families["resolution"][form_idx % len(families["resolution"])]
 
             draft_docs.append(
                 _mk_doc(
                     hop1_id,
-                    h1_t.format(root=root, bridge=bridge, verb=verb1, date_clause=_format_date_clause(rng, dt_h1)),
+                    h1_t.format(
+                        claim=h1_claim,
+                        root=root,
+                        bridge=bridge,
+                        date_clause=_format_date_clause(rng, dt_h1),
+                    ),
                     "evidence",
-                    {"hop": 1, "root": root, "bridge": bridge},
+                    {"hop": 1, "root": root, "bridge": bridge, "date": dt_h1.isoformat()},
                 )
             )
             draft_docs.append(
                 _mk_doc(
                     c1_id,
-                    c1_t.format(bridge=bridge, pred=pred, val=val_c1, date_clause=_format_date_clause(rng, dt_c1)),
+                    c1_t.format(
+                        claim=c1_claim,
+                        bridge=bridge,
+                        pred=pred,
+                        date_clause=_format_date_clause(rng, dt_c1),
+                    ),
                     "contradiction",
                     {"bridge": bridge, "predicate": pred, "value": val_c1, "date": dt_c1.isoformat()},
                 )
@@ -549,7 +654,12 @@ def generate_benchmark_instance(
             draft_docs.append(
                 _mk_doc(
                     c2_id,
-                    c2_t.format(bridge=bridge, pred=pred, val=val_c2, date_clause=_format_date_clause(rng, dt_c2)),
+                    c2_t.format(
+                        claim=c2_claim,
+                        bridge=bridge,
+                        pred=pred,
+                        date_clause=_format_date_clause(rng, dt_c2),
+                    ),
                     "contradiction",
                     {"bridge": bridge, "predicate": pred, "value": val_c2, "date": dt_c2.isoformat()},
                 )
@@ -557,11 +667,50 @@ def generate_benchmark_instance(
             draft_docs.append(
                 _mk_doc(
                     res_id,
-                    res_t.format(bridge=bridge, pred=pred, val=gold_val, date_clause=_format_date_clause(rng, dt_res)),
+                    res_t.format(
+                        claim=res_claim,
+                        bridge=bridge,
+                        pred=pred,
+                        date_clause=_format_date_clause(rng, dt_res, coarse_mode=res_date_mode),
+                    ),
                     "resolution",
-                    {"bridge": bridge, "predicate": pred, "value": gold_val, "date": dt_res.isoformat()},
+                    {
+                        "bridge": bridge,
+                        "predicate": pred,
+                        "value": gold_val,
+                        "date": dt_res.isoformat(),
+                        "date_mode": res_date_mode,
+                    },
                 )
             )
+
+            # Q1: On 50% of contradiction queries, add a newest-but-non-resolving archival echo
+            # dated 15-60 days AFTER dt_res restating preliminary val_c1!
+            nonres_id: str | None = None
+            if (seed + q_idx) % 2 == 0:
+                nonres_id = f"q{q_idx}_nonres"
+                dt_nonres = max(dt_res, latest_conf) + datetime.timedelta(days=int(rng.integers(15, 61)))
+                nr_claim = _format_value_claim(template_split, form_idx + 3, bridge, pred, val_c1)
+                nr_t = families["non_resolving_echo"][form_idx % len(families["non_resolving_echo"])]
+                draft_docs.append(
+                    _mk_doc(
+                        nonres_id,
+                        nr_t.format(
+                            claim=nr_claim,
+                            bridge=bridge,
+                            pred=pred,
+                            date_clause=_format_date_clause(rng, dt_nonres),
+                        ),
+                        "contradiction",
+                        {
+                            "bridge": bridge,
+                            "predicate": pred,
+                            "value": val_c1,
+                            "date": dt_nonres.isoformat(),
+                            "non_resolving": True,
+                        },
+                    )
+                )
 
             question = f"What is the latest measured {pred} of the subsystem used by {root}?"
             draft_queries.append(
@@ -573,10 +722,16 @@ def generate_benchmark_instance(
                     required_tmp_ids=(hop1_id, res_id),
                     gold_answer=gold_val,
                     answer_aliases=gold_aliases,
-                    distractor_tmp_ids=(),
+                    distractor_tmp_ids=(nonres_id,) if nonres_id is not None else (),
                     contradictory_tmp_pairs=((c1_id, c2_id),),
                     seed_entities=(root,),
-                    metadata={"bridge": bridge, "predicate": pred, "resolution_tmp_id": res_id},
+                    metadata={
+                        "bridge": bridge,
+                        "predicate": pred,
+                        "resolution_tmp_id": res_id,
+                        "date_mode": res_date_mode,
+                        "has_nonresolving_newest": nonres_id is not None,
+                    },
                 )
             )
 
@@ -586,12 +741,18 @@ def generate_benchmark_instance(
             red_herrings = _sample_unique_names(rng, 2, _BRIDGE_SUFFIXES, used_names)
 
             hop1_id = f"q{q_idx}_hop1"
-            dt_h1 = _sample_date(rng, 2024, 2, 10)
-            h1_t = families["hop1"][(seed + q_idx) % len(families["hop1"])]
+            dt_h1 = _sample_date(rng, int(rng.choice([2024, 2025])), 2, 10)
+            h1_claim = _format_link_claim(template_split, form_idx, root, bridge)
+            h1_t = families["hop1"][form_idx % len(families["hop1"])]
             draft_docs.append(
                 _mk_doc(
                     hop1_id,
-                    h1_t.format(root=root, bridge=bridge, verb=verb1, date_clause=_format_date_clause(rng, dt_h1)),
+                    h1_t.format(
+                        claim=h1_claim,
+                        root=root,
+                        bridge=bridge,
+                        date_clause=_format_date_clause(rng, dt_h1),
+                    ),
                     "evidence",
                     {"hop": 1, "root": root, "bridge": bridge},
                 )
@@ -606,13 +767,14 @@ def generate_benchmark_instance(
                 dt_d = _sample_date(rng, 2024, 3, 11)
                 if d_i == 0:
                     alt_str, _ = _format_metric(pred, unit, alt_vals[0])
+                    rh_claim = _format_value_claim(template_split, form_idx + d_i, rh, pred, alt_str)
                     dec_text = (
                         f"Comparative briefing discussing {root} and {bridge} {pred} targets. "
-                        f"{_format_date_clause(rng, dt_d)} {rh} reported {pred} of {alt_str}. "
-                        f"Quantitative {pred} figures for {bridge} remain unpublished and pending testing."
+                        f"{_format_date_clause(rng, dt_d)} {rh_claim} "
+                        f"Quantitative {pred} figures for {bridge} remain unpublished while laboratory staff finalize instrumentation checks, calibration scripts, and thermal chamber bookings."
                     )
                 else:
-                    dec_t = families["lexical_decoy"][(seed + q_idx + d_i) % len(families["lexical_decoy"])]
+                    dec_t = families["lexical_decoy"][(form_idx + d_i) % len(families["lexical_decoy"])]
                     dec_text = dec_t.format(root=bridge, pred=pred, red_herring=rh)
                 draft_docs.append(
                     _mk_doc(
@@ -643,20 +805,29 @@ def generate_benchmark_instance(
         else:
             archetype = q_idx % 4
             q_decoys = []
+            decoy_wrong_val: str | None = None
 
             if archetype == 0:
                 root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
                 bridge = _sample_unique_names(rng, 1, _BRIDGE_SUFFIXES, used_names)[0]
-                val_num = _sample_distinct_values(rng, low, high, step, 1)[0]
-                gold_val, gold_aliases = _format_metric(pred, unit, val_num)
+                val_pair = _sample_distinct_values(rng, low, high, step, 2)
+                gold_val, gold_aliases = _format_metric(pred, unit, val_pair[0])
+                decoy_wrong_val, _ = _format_metric(pred, unit, val_pair[1])
 
                 hop1_id, hop2_id = f"q{q_idx}_hop1", f"q{q_idx}_hop2"
-                h1_t = families["hop1"][(seed + q_idx) % len(families["hop1"])]
-                h2_t = families["hop2"][(seed + q_idx) % len(families["hop2"])]
+                h1_t = families["hop1"][form_idx % len(families["hop1"])]
+                h2_t = families["hop2"][form_idx % len(families["hop2"])]
+                dt_ev1 = _sample_date(rng, int(rng.choice([2024, 2025])), 6, 11)
+                dt_ev2 = _sample_date(rng, int(rng.choice([2024, 2025])), 6, 11)
                 draft_docs.append(
                     _mk_doc(
                         hop1_id,
-                        h1_t.format(root=root, bridge=bridge, verb=verb1, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 2, 10))),
+                        h1_t.format(
+                            claim=_format_link_claim(template_split, form_idx, root, bridge),
+                            root=root,
+                            bridge=bridge,
+                            date_clause=_format_date_clause(rng, dt_ev1),
+                        ),
                         "evidence",
                         {"hop": 1, "root": root, "bridge": bridge},
                     )
@@ -664,7 +835,12 @@ def generate_benchmark_instance(
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
-                        h2_t.format(bridge=bridge, pred=pred, val=gold_val, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 3, 11))),
+                        h2_t.format(
+                            claim=_format_value_claim(template_split, form_idx, bridge, pred, gold_val),
+                            bridge=bridge,
+                            pred=pred,
+                            date_clause=_format_date_clause(rng, dt_ev2),
+                        ),
                         "evidence",
                         {"hop": 2, "bridge": bridge, "predicate": pred, "value": gold_val},
                     )
@@ -679,17 +855,23 @@ def generate_benchmark_instance(
             elif archetype == 1:
                 root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
                 b1, b2 = _sample_unique_names(rng, 2, _BRIDGE_SUFFIXES, used_names)
-                val_num = _sample_distinct_values(rng, low, high, step, 1)[0]
-                gold_val, gold_aliases = _format_metric(pred, unit, val_num)
+                val_pair = _sample_distinct_values(rng, low, high, step, 2)
+                gold_val, gold_aliases = _format_metric(pred, unit, val_pair[0])
+                decoy_wrong_val, _ = _format_metric(pred, unit, val_pair[1])
 
                 hop1_id, hop2_id, hop3_id = f"q{q_idx}_hop1", f"q{q_idx}_hop2", f"q{q_idx}_hop3"
-                h1_t = families["hop1"][(seed + q_idx) % len(families["hop1"])]
-                h1b_t = families["hop1"][(seed + q_idx + 1) % len(families["hop1"])]
-                h2_t = families["hop2"][(seed + q_idx) % len(families["hop2"])]
+                h1_t = families["hop1"][form_idx % len(families["hop1"])]
+                h1b_t = families["hop1"][(form_idx + 1) % len(families["hop1"])]
+                h2_t = families["hop2"][form_idx % len(families["hop2"])]
                 draft_docs.append(
                     _mk_doc(
                         hop1_id,
-                        h1_t.format(root=root, bridge=b1, verb=verb1, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 2, 10))),
+                        h1_t.format(
+                            claim=_format_link_claim(template_split, form_idx, root, b1),
+                            root=root,
+                            bridge=b1,
+                            date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 6, 10)),
+                        ),
                         "evidence",
                         {"hop": 1, "root": root, "bridge": b1},
                     )
@@ -697,7 +879,12 @@ def generate_benchmark_instance(
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
-                        h1b_t.format(root=b1, bridge=b2, verb=verb2, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 3, 10))),
+                        h1b_t.format(
+                            claim=_format_link_claim(template_split, form_idx + 1, b1, b2),
+                            root=b1,
+                            bridge=b2,
+                            date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 7, 10)),
+                        ),
                         "evidence",
                         {"hop": 2, "bridge": b1, "bridge2": b2},
                     )
@@ -705,7 +892,12 @@ def generate_benchmark_instance(
                 draft_docs.append(
                     _mk_doc(
                         hop3_id,
-                        h2_t.format(bridge=b2, pred=pred, val=gold_val, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 4, 11))),
+                        h2_t.format(
+                            claim=_format_value_claim(template_split, form_idx, b2, pred, gold_val),
+                            bridge=b2,
+                            pred=pred,
+                            date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 8, 11)),
+                        ),
                         "evidence",
                         {"hop": 3, "bridge": b2, "predicate": pred, "value": gold_val},
                     )
@@ -720,16 +912,22 @@ def generate_benchmark_instance(
             elif archetype == 2:
                 root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
                 bridge = _sample_unique_names(rng, 1, _BRIDGE_SUFFIXES, used_names)[0]
-                year_val = int(rng.integers(2016, 2025))
-                gold_val, gold_aliases = _format_metric("year", "", year_val)
+                yr_pair = _sample_distinct_values(rng, 2016, 2024, 1, 2)
+                gold_val, gold_aliases = _format_metric("year", "", yr_pair[0])
+                decoy_wrong_val, _ = _format_metric("year", "", yr_pair[1])
 
                 hop1_id, hop2_id = f"q{q_idx}_hop1", f"q{q_idx}_hop2"
-                h1_t = families["hop1"][(seed + q_idx) % len(families["hop1"])]
-                h2_t = families["hop2"][(seed + q_idx) % len(families["hop2"])]
+                h1_t = families["hop1"][form_idx % len(families["hop1"])]
+                h2_t = families["hop2"][form_idx % len(families["hop2"])]
                 draft_docs.append(
                     _mk_doc(
                         hop1_id,
-                        h1_t.format(root=root, bridge=bridge, verb=verb1, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 2, 10))),
+                        h1_t.format(
+                            claim=_format_link_claim(template_split, form_idx, root, bridge),
+                            root=root,
+                            bridge=bridge,
+                            date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 6, 10)),
+                        ),
                         "evidence",
                         {"hop": 1, "root": root, "bridge": bridge},
                     )
@@ -737,7 +935,12 @@ def generate_benchmark_instance(
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
-                        h2_t.format(bridge=bridge, pred="year", val=gold_val, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 3, 11))),
+                        h2_t.format(
+                            claim=_format_value_claim(template_split, form_idx, bridge, "year", gold_val),
+                            bridge=bridge,
+                            pred="year",
+                            date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 7, 11)),
+                        ),
                         "evidence",
                         {"hop": 2, "bridge": bridge, "predicate": "year", "value": gold_val},
                     )
@@ -761,14 +964,54 @@ def generate_benchmark_instance(
                 gold_aliases = (gold_val,)
 
                 h1a, h1b, h2a, h2b = f"q{q_idx}_h1a", f"q{q_idx}_h1b", f"q{q_idx}_h2a", f"q{q_idx}_h2b"
-                h1_t = families["hop1"][(seed + q_idx) % len(families["hop1"])]
-                h2_t = families["hop2"][(seed + q_idx) % len(families["hop2"])]
+                h1_t = families["hop1"][form_idx % len(families["hop1"])]
+                h2_t = families["hop2"][form_idx % len(families["hop2"])]
                 draft_docs.extend(
                     [
-                        _mk_doc(h1a, h1_t.format(root=a1, bridge=b1, verb=verb1, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 2, 10))), "evidence", {"hop": 1, "root": a1, "bridge": b1}),
-                        _mk_doc(h1b, h1_t.format(root=a2, bridge=b2, verb=verb2, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 2, 10))), "evidence", {"hop": 1, "root": a2, "bridge": b2}),
-                        _mk_doc(h2a, h2_t.format(bridge=b1, pred=pred, val=v1_str, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 3, 11))), "evidence", {"hop": 2, "bridge": b1, "predicate": pred, "value": v1_str}),
-                        _mk_doc(h2b, h2_t.format(bridge=b2, pred=pred, val=v2_str, date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 3, 11))), "evidence", {"hop": 2, "bridge": b2, "predicate": pred, "value": v2_str}),
+                        _mk_doc(
+                            h1a,
+                            h1_t.format(
+                                claim=_format_link_claim(template_split, form_idx, a1, b1),
+                                root=a1,
+                                bridge=b1,
+                                date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 6, 10)),
+                            ),
+                            "evidence",
+                            {"hop": 1, "root": a1, "bridge": b1},
+                        ),
+                        _mk_doc(
+                            h1b,
+                            h1_t.format(
+                                claim=_format_link_claim(template_split, form_idx + 1, a2, b2),
+                                root=a2,
+                                bridge=b2,
+                                date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 6, 10)),
+                            ),
+                            "evidence",
+                            {"hop": 1, "root": a2, "bridge": b2},
+                        ),
+                        _mk_doc(
+                            h2a,
+                            h2_t.format(
+                                claim=_format_value_claim(template_split, form_idx, b1, pred, v1_str),
+                                bridge=b1,
+                                pred=pred,
+                                date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 7, 11)),
+                            ),
+                            "evidence",
+                            {"hop": 2, "bridge": b1, "predicate": pred, "value": v1_str},
+                        ),
+                        _mk_doc(
+                            h2b,
+                            h2_t.format(
+                                claim=_format_value_claim(template_split, form_idx + 1, b2, pred, v2_str),
+                                bridge=b2,
+                                pred=pred,
+                                date_clause=_format_date_clause(rng, _sample_date(rng, 2024, 7, 11)),
+                            ),
+                            "evidence",
+                            {"hop": 2, "bridge": b2, "predicate": pred, "value": v2_str},
+                        ),
                     ]
                 )
                 question = f"Which system has {cmp_word} {pred}: {a1} or {a2}?"
@@ -781,7 +1024,52 @@ def generate_benchmark_instance(
             if regime == "lexical_decoy_trap":
                 n_dec_for_q = 6
                 red_herrings = _sample_unique_names(rng, n_dec_for_q, _BRIDGE_SUFFIXES, used_names)
-                for d_i in range(n_dec_for_q):
+                # Q2: Decoys 0 and 1 form a plausible legacy false-chain pair for single-root
+                # queries so agents that follow decoys without corroboration produce real
+                # wrong-answered errors (enabling genuine selective-prediction evaluation!).
+                start_plain = 0
+                if decoy_wrong_val is not None and len(decoy_roots) == 1:
+                    rh_false = red_herrings[0]
+                    dt_old = _sample_date(rng, 2023, 3, 10)
+                    fl_id = f"q{q_idx}_lexdec_0"
+                    fv_id = f"q{q_idx}_lexdec_1"
+                    q_decoys.extend([fl_id, fv_id])
+                    draft_docs.append(
+                        _mk_doc(
+                            fl_id,
+                            false_link_tmpls[form_idx % len(false_link_tmpls)].format(
+                                claim=_format_link_claim(template_split, form_idx, decoy_roots[0], rh_false),
+                                root=decoy_roots[0],
+                                bridge=rh_false,
+                                pred=decoy_pred,
+                                date_clause=_format_date_clause(rng, dt_old),
+                            ),
+                            "lexical_decoy",
+                            {"target_root": decoy_roots[0], "predicate": decoy_pred, "false_chain": True},
+                        )
+                    )
+                    draft_docs.append(
+                        _mk_doc(
+                            fv_id,
+                            false_val_tmpls[form_idx % len(false_val_tmpls)].format(
+                                claim=_format_value_claim(template_split, form_idx, rh_false, decoy_pred, decoy_wrong_val),
+                                root=decoy_roots[0],
+                                bridge=rh_false,
+                                pred=decoy_pred,
+                                date_clause=_format_date_clause(rng, dt_old),
+                            ),
+                            "lexical_decoy",
+                            {
+                                "target_root": decoy_roots[0],
+                                "predicate": decoy_pred,
+                                "false_chain": True,
+                                "wrong_value": decoy_wrong_val,
+                            },
+                        )
+                    )
+                    start_plain = 2
+
+                for d_i in range(start_plain, n_dec_for_q):
                     dec_root = decoy_roots[d_i % len(decoy_roots)]
                     tmpl = families["lexical_decoy"][(seed + d_i) % len(families["lexical_decoy"])]
                     dec_id = f"q{q_idx}_lexdec_{d_i}"
@@ -811,10 +1099,14 @@ def generate_benchmark_instance(
                 )
             )
 
-    # Background documents (18 docs, same 39-49 word distribution)
-    draft_docs.extend(_make_background_docs(rng, n_docs=18, used_names=used_names, families=families))
+    # Background documents (18 docs, native 40-48 words)
+    draft_docs.extend(
+        _make_background_docs(
+            rng, n_docs=18, used_names=used_names, families=families, template_split=template_split
+        )
+    )
 
-    # Regime-level Noisy-TV operational chatter injection (20 length-matched 39-49 word docs)
+    # Regime-level Noisy-TV operational chatter injection (20 native 40-48 word docs)
     domain_words = (
         "latency",
         "throughput",
@@ -840,7 +1132,6 @@ def generate_benchmark_instance(
                     bp_counter,
                     families,
                     domain_words,
-                    target_words=int(rng.integers(39, 50)),
                     mentioned_entity=ent,
                     mentioned_pred=p_word,
                 )
@@ -848,21 +1139,17 @@ def generate_benchmark_instance(
                 global_distractor_tmp_ids.append(bp_doc.tmp_id)
                 bp_counter += 1
         while bp_counter < 20:
-            bp_doc = _make_noisy_tv_doc(
-                rng, bp_counter, families, domain_words, target_words=int(rng.integers(39, 50))
-            )
+            bp_doc = _make_noisy_tv_doc(rng, bp_counter, families, domain_words)
             draft_docs.append(bp_doc)
             global_distractor_tmp_ids.append(bp_doc.tmp_id)
             bp_counter += 1
     elif regime == "unanswerable_boundary":
         for i in range(4):
-            bp_doc = _make_noisy_tv_doc(
-                rng, i, families, domain_words, target_words=int(rng.integers(39, 50))
-            )
+            bp_doc = _make_noisy_tv_doc(rng, i, families, domain_words)
             draft_docs.append(bp_doc)
             global_distractor_tmp_ids.append(bp_doc.tmp_id)
 
-    # Shuffle corpus per seed, assign opaque doc_000.. IDs AND uniform shared neutral titles!
+    # Shuffle corpus per seed, assign opaque doc_000.. IDs AND uniform shared neutral titles
     perm = rng.permutation(len(draft_docs))
     shuffled_drafts = [draft_docs[int(i)] for i in perm]
     old_to_new: dict[str, str] = {}

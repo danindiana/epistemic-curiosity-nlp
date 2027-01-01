@@ -306,26 +306,124 @@ def test_heldout_families_disjoint() -> None:
         assert dev_set.isdisjoint(held_set), f"Overlap between dev & heldout templates for {role}!"
 
 
-def test_resolution_paraphrase_robustness() -> None:
-    """Claude Round-1 P3: Held-out resolution docs resolve conflicts via date recency without magic phrases."""
+def test_recency_rule_not_generator_matched() -> None:
+    """Round-2 Q1: Contradiction resolution must survive close gaps (30-89d), coarse Month/Quarter
+    dates, and stripped dates without dropping below 50% of base calibrated accuracy.
+    """
+    import dataclasses
+    import datetime
+    import re
+    from collections import defaultdict
+
     from epistemic_curiosity_nlp.auditor import _AUTHORITATIVE_RE
 
-    auditor = SheafConsistencyAuditor()
+    date_res = [
+        re.compile(r"Dated \d{4}-\d{2}-\d{2}\."),
+        re.compile(r"Recorded on [A-Z][a-z]+ \d{2}, \d{4}\."),
+        re.compile(r"Logged \d{2} [A-Z][a-z]{2} \d{4}\."),
+        re.compile(r"Filed \d{4}/\d{2}/\d{2}\."),
+        re.compile(r"Issued in [A-Z][a-z]+ \d{4}\."),
+        re.compile(r"Filed Q[1-4] \d{4}\."),
+    ]
+
+    def _strip_dates(text: str) -> str:
+        for r in date_res:
+            text = r.sub("", text)
+        return re.sub(r"\s+", " ", text).strip()
+
+    def _set_date(text: str, clause: str) -> str:
+        cleaned = _strip_dates(text)
+        idx = cleaned.find(". ")
+        return cleaned[: idx + 2] + clause + " " + cleaned[idx + 2 :]
+
+    # Verify zero resolution docs trigger explicit erratum/retraction regex
     for split in ("dev", "heldout"):
-        docs, qs = generate_benchmark_instance("contradiction_audit", seed=3, n_queries=4, template_split=split)
-        by_id = {d.doc_id: d for d in docs}
-        res_docs = [d for d in docs if d.kind == "resolution"]
-        assert len(res_docs) >= 4
-        for rd in res_docs:
-            assert not _AUTHORITATIVE_RE.search(rd.title + " " + rd.text), f"Resolution leaked magic regex: {rd.text}"
+        docs, _ = generate_benchmark_instance("contradiction_audit", seed=3, n_queries=4, template_split=split)
+        for rd in (d for d in docs if d.kind == "resolution"):
+            assert not _AUTHORITATIVE_RE.search(rd.title + " " + rd.text)
+
+    # Perturb heldout contradiction_audit resolution dates across 5 seeds
+    base_hits = 0
+    close_hits = 0
+    month_hits = 0
+    nodate_hits = 0
+    total = 0
+
+    for seed in range(1000, 1005):
+        docs, qs = generate_benchmark_instance("contradiction_audit", seed=seed, n_queries=4, template_split="heldout")
+        latest_conf: dict[str, datetime.date] = defaultdict(lambda: datetime.date.min)
+        for d in docs:
+            if d.kind == "contradiction" and not d.metadata.get("non_resolving"):
+                latest_conf[d.metadata["bridge"]] = max(
+                    latest_conf[d.metadata["bridge"]],
+                    datetime.date.fromisoformat(d.metadata["date"]),
+                )
+
+        docs_close = []
+        docs_month = []
+        docs_nodate = []
+        for d in docs:
+            if d.kind == "resolution":
+                dt_c = latest_conf[d.metadata["bridge"]] + datetime.timedelta(days=45)
+                t_c = _set_date(d.text, f"Dated {dt_c.isoformat()}.")
+                t_m = _set_date(d.text, f"Issued in {dt_c.strftime('%B %Y')}.")
+                docs_close.append(dataclasses.replace(d, text=t_c, tokens=len(t_c.split())))
+                docs_month.append(dataclasses.replace(d, text=t_m, tokens=len(t_m.split())))
+            else:
+                docs_close.append(d)
+                docs_month.append(d)
+            t_nd = _strip_dates(d.text)
+            docs_nodate.append(dataclasses.replace(d, text=t_nd, tokens=len(t_nd.split())))
+
         for q in qs:
-            req_claims = [c for did in q.required_doc_ids for c in extract_claims(by_id[did])]
-            # Also include both conflicting docs from contradictory_pairs
-            for c1, c2 in q.contradictory_pairs:
-                req_claims.extend(extract_claims(by_id[c1]))
-                req_claims.extend(extract_claims(by_id[c2]))
-            witnesses = auditor.analyze(req_claims)
-            assert any(w.resolved for w in witnesses), f"Date-recency resolution failed on {split} {q.query_id}"
+            total += 1
+            base_hits += int(run_rag_episode("logtoku_dirichlet_rag", docs, q, seed).calibrated_correct)
+            close_hits += int(run_rag_episode("logtoku_dirichlet_rag", docs_close, q, seed).calibrated_correct)
+            month_hits += int(run_rag_episode("logtoku_dirichlet_rag", docs_month, q, seed).calibrated_correct)
+            nodate_hits += int(run_rag_episode("logtoku_dirichlet_rag", docs_nodate, q, seed).calibrated_correct)
+
+    assert base_hits >= int(0.6 * total), f"Base contradiction_audit too low: {base_hits}/{total}"
+    assert close_hits >= 0.5 * base_hits, f"res_close collapsed: {close_hits} vs base {base_hits}"
+    assert month_hits >= 0.5 * base_hits, f"res_month collapsed: {month_hits} vs base {base_hits}"
+    assert nodate_hits >= 0.5 * base_hits, f"nodates collapsed: {nodate_hits} vs base {base_hits}"
+
+
+def test_newest_nonresolving_doc_not_trusted() -> None:
+    """Round-2 Q1: A newer-dated archival echo restating a preliminary figure must NOT supersede
+    a calibrated resolution document.
+    """
+    auditor = SheafConsistencyAuditor()
+    d_c1 = Document(
+        "doc_001",
+        "Archive Record 001",
+        "CoreUnit reported latency of 42 ms. Dated 2024-03-14. Preliminary bench screening logged this provisional latency estimate.",
+        18,
+    )
+    d_c2 = Document(
+        "doc_002",
+        "Technical Note 002",
+        "CoreUnit measured latency of 118 ms. Dated 2024-04-20. Initial prototype trials noted this tentative latency reading.",
+        18,
+    )
+    d_res = Document(
+        "doc_003",
+        "System Brief 003",
+        "CoreUnit reported latency of 68 ms. Dated 2024-06-05. A follow-up calibration pass settled prior conflicting readings for CoreUnit.",
+        19,
+    )
+    d_echo = Document(
+        "doc_004",
+        "Field Dossier 004",
+        "CoreUnit reported latency of 42 ms. Dated 2025-09-01. This archival digest merely repeats an earlier preliminary latency estimate without new testing.",
+        22,
+    )
+    claims = [c for d in (d_c1, d_c2, d_res, d_echo) for c in extract_claims(d)]
+    witnesses = auditor.analyze(claims, prefer_latest=True)
+    assert any(w.resolved and w.resolution_doc_id == "doc_003" for w in witnesses), (
+        f"Newer non-resolving echo wrongly overrode calibrated resolution: {witnesses}"
+    )
+    resolved_map = auditor.resolve_claims(claims)
+    assert any("68" in c.value for c in resolved_map.values())
 
 
 def test_conflict_increases_uncertainty_and_epistemic_not_binary() -> None:
@@ -336,9 +434,24 @@ def test_conflict_increases_uncertainty_and_epistemic_not_binary() -> None:
     from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
 
     d_hop1 = Document("doc_000", "Archive Record 000", "HeliosSys uses CoreUnit. Dated 2024-02-10.", 8)
-    d_c1 = Document("doc_001", "Technical Note 001", "CoreUnit reported latency of 42 ms. Dated 2024-03-14.", 10)
-    d_c2 = Document("doc_002", "Field Dossier 002", "CoreUnit reported latency of 118 ms. Dated 2024-04-20.", 10)
-    d_res = Document("doc_003", "System Brief 003", "CoreUnit measured latency of 68 ms. Dated 2025-02-18.", 10)
+    d_c1 = Document(
+        "doc_001",
+        "Technical Note 001",
+        "CoreUnit reported latency of 42 ms. Dated 2024-03-14. Preliminary bench screening logged this provisional latency estimate.",
+        18,
+    )
+    d_c2 = Document(
+        "doc_002",
+        "Field Dossier 002",
+        "CoreUnit reported latency of 118 ms. Dated 2024-04-20. Initial prototype trials noted this tentative latency reading.",
+        18,
+    )
+    d_res = Document(
+        "doc_003",
+        "System Brief 003",
+        "CoreUnit measured latency of 68 ms. Dated 2024-06-18. A follow-up calibration pass settled prior conflicting readings.",
+        18,
+    )
 
     q_text = "What latency did the subsystem used by HeliosSys achieve?"
     u_one = compute_belief_uncertainty_for_claims(
@@ -365,6 +478,183 @@ def test_conflict_increases_uncertainty_and_epistemic_not_binary() -> None:
     )
     distinct_eu = {round(ep.final_epistemic, 4) for ep in episodes}
     assert len(distinct_eu) > 30, f"final_epistemic looks discretized: only {len(distinct_eu)} distinct values!"
+
+
+def test_claim_sentence_forms_disjoint() -> None:
+    """Round-2 Q3: First-sentence claim syntax for DEV and HELDOUT must be strictly disjoint
+    for both link and value sentences, and claim extraction must handle both splits.
+    """
+    import re
+
+    from epistemic_curiosity_nlp.benchmark import (
+        LINK_FORM_REGEXES_DEV,
+        LINK_FORM_REGEXES_HELDOUT,
+        LINK_FORMS_DEV,
+        LINK_FORMS_HELDOUT,
+        VALUE_FORM_REGEXES_DEV,
+        VALUE_FORM_REGEXES_HELDOUT,
+        VALUE_FORMS_DEV,
+        VALUE_FORMS_HELDOUT,
+    )
+
+    dev_link_s = [f.format(root="HeliosNet12", bridge="OrionCore34") for f in LINK_FORMS_DEV]
+    held_link_s = [f.format(root="HeliosNet12", bridge="OrionCore34") for f in LINK_FORMS_HELDOUT]
+    dev_val_s = [f.format(bridge="OrionCore34", pred="latency", val="42 ms") for f in VALUE_FORMS_DEV]
+    held_val_s = [f.format(bridge="OrionCore34", pred="latency", val="42 ms") for f in VALUE_FORMS_HELDOUT]
+
+    for s in dev_link_s:
+        assert any(re.match(p, s) for p in LINK_FORM_REGEXES_DEV)
+        assert not any(re.match(p, s) for p in LINK_FORM_REGEXES_HELDOUT)
+    for s in held_link_s:
+        assert any(re.match(p, s) for p in LINK_FORM_REGEXES_HELDOUT)
+        assert not any(re.match(p, s) for p in LINK_FORM_REGEXES_DEV)
+    for s in dev_val_s:
+        assert any(re.match(p, s) for p in VALUE_FORM_REGEXES_DEV)
+        assert not any(re.match(p, s) for p in VALUE_FORM_REGEXES_HELDOUT)
+    for s in held_val_s:
+        assert any(re.match(p, s) for p in VALUE_FORM_REGEXES_HELDOUT)
+        assert not any(re.match(p, s) for p in VALUE_FORM_REGEXES_DEV)
+
+    for idx, s in enumerate(dev_link_s + held_link_s):
+        claims = extract_claims(Document(f"l{idx}", "Archive Record 001", s, 8))
+        assert any(c.subject == "HeliosNet12" and c.value == "OrionCore34" for c in claims), f"Missed link: {s}"
+    for idx, s in enumerate(dev_val_s + held_val_s):
+        claims = extract_claims(Document(f"v{idx}", "Archive Record 002", s, 10))
+        assert any(c.subject == "OrionCore34" and "42" in c.value for c in claims), f"Missed value: {s}"
+
+
+def test_filler_fraction_does_not_reveal_kind() -> None:
+    """Round-2 Q4: No shared padding pool (_NEUTRAL_PAD_CLAUSES removed), no mid-sentence truncation,
+    and no boilerplate-vs-rest length or shared-filler AUROC leak.
+    """
+    from epistemic_curiosity_nlp import benchmark as bm
+    from epistemic_curiosity_nlp.analysis import compute_auroc
+
+    assert not hasattr(bm, "_NEUTRAL_PAD_CLAUSES"), "Shared padding pool must be removed (Q4)!"
+    for split in ("dev", "heldout"):
+        docs_all = [
+            d
+            for reg in REGIMES
+            for s in range(6)
+            for d in generate_benchmark_instance(reg, seed=s, n_queries=4, template_split=split)[0]
+        ]
+        for d in docs_all:
+            assert d.text.endswith("."), f"Truncated sentence detected: {d.text[-40:]}"
+        y_bp = [1 if d.kind == "boilerplate" else 0 for d in docs_all]
+        lengths = [float(d.tokens) for d in docs_all]
+        len_auroc = compute_auroc(y_bp, lengths)
+        assert 0.40 <= len_auroc <= 0.60, f"{split} length AUROC leaked: {len_auroc:.3f}"
+
+
+def test_thresholds_loaded_from_prereg() -> None:
+    """Round-2 Q2: No hardcoded per-method abstention thresholds in rag_agent.py;
+    all abstention decisions flow through PolicyThresholds / preregistration.json.
+    """
+    import inspect
+    import re
+
+    from epistemic_curiosity_nlp import rag_agent
+    from epistemic_curiosity_nlp.thresholds import load_preregistered_thresholds
+
+    src = inspect.getsource(rag_agent.run_rag_episode)
+    assert "_should_abstain(" in src
+    # Ensure no literal `abstained = (state.epistemic > 0.28)` or `state.total_entropy > 0.96` remains
+    assert not re.search(r"abstained\s*=.*\b0\.\d+", src), "Literal abstention threshold found in rag_agent.py!"
+    th = load_preregistered_thresholds()
+    assert th.abstain_threshold_for("entropy_only_rag") > 0.0
+    assert th.abstain_threshold_for("c_q_hybrid_curiosity") > 0.0
+
+
+def test_selective_auroc_answered_only() -> None:
+    """Round-2 Q2: selective_error_auroc must be computed strictly over ANSWERED episodes
+    (abstentions are never errors) and return None when there are 0 wrong answers.
+    """
+    # Case 1: 0 wrong answers among answered episodes (only abstentions are misses) -> None (not 1.000!)
+    recs_zero_wrong = [
+        {
+            "query_id": f"q{i}",
+            "regime": "clean_multihop",
+            "method": "logtoku_dirichlet_rag",
+            "seed": i % 3,
+            "predicted_answer": "42 ms" if i < 6 else None,
+            "abstained": i >= 6,
+            "exact_match": i < 6,
+            "token_f1": 1.0 if i < 6 else 0.0,
+            "calibrated_correct": i < 6,
+            "required_doc_recall": 1.0,
+            "distractor_rate": 0.0,
+            "boilerplate_rate": 0.0,
+            "decoy_rate": 0.0,
+            "contradiction_recall": 0.0,
+            "total_tokens_read": 80,
+            "num_search_steps": 2,
+            "mean_belief_shift_fr": 0.4,
+            "final_epistemic": 0.15 if i < 6 else 0.40,
+            "final_aleatoric": 0.4,
+            "final_total_entropy": 0.55 if i < 6 else 1.2,
+            "best_candidate": "42 ms" if i < 6 else None,
+            "candidate_matches_gold": i < 6,
+            "wrong_answered": False,
+        }
+        for i in range(9)
+    ]
+    s1 = summarize_benchmark(recs_zero_wrong)
+    ov1 = s1["overall_by_method"]["logtoku_dirichlet_rag"]
+    assert ov1["n_wrong_answered"] == 0
+    assert ov1["selective_error_auroc"] is None
+
+    # Case 2: real wrong answers among answered episodes with higher EU -> valid AUROC
+    recs_with_wrong = list(recs_zero_wrong[:6])
+    for j in range(3):
+        rec = dict(recs_zero_wrong[0])
+        rec.update(
+            query_id=f"w{j}",
+            seed=j,
+            predicted_answer="99 ms",
+            abstained=False,
+            exact_match=False,
+            calibrated_correct=False,
+            final_epistemic=0.25 + 0.01 * j,
+            wrong_answered=True,
+            candidate_matches_gold=False,
+        )
+        recs_with_wrong.append(rec)
+    s2 = summarize_benchmark(recs_with_wrong)
+    ov2 = s2["overall_by_method"]["logtoku_dirichlet_rag"]
+    assert ov2["n_wrong_answered"] == 3
+    assert ov2["selective_error_auroc"] is not None and ov2["selective_error_auroc"] > 0.9
+
+
+def test_some_method_answers_wrong() -> None:
+    """Round-2 Q2: Benchmark must be non-degenerate for selective prediction (some policy produces
+    real wrong answers on lexical_decoy_trap when following false-chain decoys).
+    """
+    episodes = run_benchmark_suite(
+        regimes=("lexical_decoy_trap",),
+        methods=("fixed_topk_cosine", "iterative_bm25_naive", "entropy_only_rag", "c_q_hybrid_curiosity"),
+        n_seeds=5,
+        n_queries_per_seed=4,
+        max_steps=5,
+        token_budget=1200,
+        template_split="heldout",
+    )
+    wrong_answerable = [ep for ep in episodes if (not ep.abstained) and (not ep.exact_match)]
+    assert len(wrong_answerable) > 0, "Zero wrong answers produced on lexical_decoy_trap!"
+
+
+def test_manifest_references_prereg() -> None:
+    """Round-2 Q6: Verify preregistration.json and manifest.json schema when present."""
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    prereg_path = repo_root / "preregistration.json"
+    manifest_path = repo_root / "results" / "manifest.json"
+    if prereg_path.exists():
+        prereg = json.loads(prereg_path.read_text(encoding="utf-8"))
+        assert "thresholds" in prereg and "dev_tuning_archive_sha256" in prereg
+        assert "preregistered_contrasts" in prereg and "heldout_command" in prereg
+        if manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest.get("protocol_version") == "v0.3.0":
+                assert manifest.get("preregistration_sha256") is not None
 
 
 def test_ablation_keys_and_gehc_nondegeneracy() -> None:

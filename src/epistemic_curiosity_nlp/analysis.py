@@ -12,6 +12,11 @@ from scipy import stats
 
 from epistemic_curiosity_nlp import benchmark as _benchmark
 from epistemic_curiosity_nlp.benchmark import METHODS, PREREGISTERED_CONTRASTS, REGIMES
+from epistemic_curiosity_nlp.thresholds import (
+    METHOD_GATE_SCORE,
+    evaluate_posthoc_gate,
+    tune_single_threshold_on_dev,
+)
 from epistemic_curiosity_nlp.types import EpisodeResult
 
 _DEFAULT_ABLATION_CONTRASTS: tuple[tuple[str, str], ...] = (
@@ -151,6 +156,77 @@ def adjust_pvalues(pvals: Sequence[float]) -> dict[str, list[float]]:
         "holm": [float(x) for x in holm],
         "bh_fdr": [float(x) for x in bh],
     }
+
+
+def compute_risk_coverage_aurc(
+    records: Sequence[dict[str, Any]],
+    score_key: str = "final_epistemic",
+) -> dict[str, Any]:
+    """Compute exact Risk-Coverage curve and AURC (Area Under Risk-Coverage) for selective prediction.
+
+    Orders episodes by ascending uncertainty ``score_key`` (treating ``best_candidate is None`` as
+    +inf uncertainty), computes cumulative error rate over answered episodes at every rank k=1..N,
+    and returns AURC plus 5-point risk at coverages {0.2, 0.4, 0.6, 0.8, 1.0}.
+    """
+    n = len(records)
+    if n == 0:
+        return {"aurc": 0.0, "risk_at_coverage": {}}
+
+    scored: list[tuple[float, int]] = []
+    for r in records:
+        no_cand = r.get("best_candidate") is None
+        unc = float("inf") if no_cand else float(r.get(score_key, r.get("final_epistemic", 0.0)))
+        # Error if answered: on unanswerable answering is always an error; on answerable error iff not gold
+        if r["regime"] == "unanswerable_boundary":
+            err = 1
+        else:
+            ok = bool(r.get("candidate_matches_gold", r.get("exact_match", False)))
+            err = 0 if (not no_cand and ok) else 1
+        scored.append((unc, err))
+
+    scored.sort(key=lambda pair: (pair[0], pair[1]))
+    errs = np.array([e for _, e in scored], dtype=float)
+    cum_err = np.cumsum(errs)
+    ranks = np.arange(1, n + 1, dtype=float)
+    cum_risk = cum_err / ranks
+    aurc = float(np.mean(cum_risk))
+
+    risk_at_cov: dict[str, float] = {}
+    for cov in (0.2, 0.4, 0.6, 0.8, 1.0):
+        idx = max(0, min(n - 1, int(np.ceil(cov * n)) - 1))
+        risk_at_cov[f"{cov:.1f}"] = float(cum_risk[idx])
+
+    return {"aurc": aurc, "risk_at_coverage": risk_at_cov}
+
+
+def compute_eu_vs_h_ablation(
+    dev_records: Sequence[dict[str, Any] | EpisodeResult],
+    heldout_records: Sequence[dict[str, Any] | EpisodeResult],
+) -> dict[str, dict[str, Any]]:
+    """Round-2 Q2: Swap EU for total entropy H on IDENTICAL trajectories with unified dev tuning."""
+    dev_norm = _normalize_records(dev_records)
+    held_norm = _normalize_records(heldout_records)
+    methods = [m for m in METHODS if any(r["method"] == m for r in held_norm)]
+    out: dict[str, dict[str, Any]] = {}
+    for m in methods:
+        d_m = [r for r in dev_norm if r["method"] == m]
+        h_m = [r for r in held_norm if r["method"] == m]
+        if not d_m or not h_m:
+            continue
+        t_h, dev_acc_h = tune_single_threshold_on_dev(d_m, "final_total_entropy")
+        t_eu, dev_acc_eu = tune_single_threshold_on_dev(d_m, "final_epistemic")
+        held_acc_h = evaluate_posthoc_gate(h_m, "final_total_entropy", t_h)
+        held_acc_eu = evaluate_posthoc_gate(h_m, "final_epistemic", t_eu)
+        out[m] = {
+            "dev_threshold_h": t_h,
+            "dev_acc_h": dev_acc_h,
+            "heldout_acc_h": held_acc_h,
+            "dev_threshold_eu": t_eu,
+            "dev_acc_eu": dev_acc_eu,
+            "heldout_acc_eu": held_acc_eu,
+            "heldout_diff_eu_minus_h": float(held_acc_eu - held_acc_h),
+        }
+    return out
 
 
 def compute_auroc(labels: Sequence[int], scores: Sequence[float]) -> float:
@@ -523,11 +599,14 @@ def summarize_benchmark(
             continue
         ov_summary, s_means = _aggregate_seed_bucket(bucket)
 
-        # Abstention AUROC + seed-level bootstrap 95% CI
+        # Abstention AUROC + seed-level bootstrap 95% CI (using each method's native gate score)
+        gate_score_key = METHOD_GATE_SCORE.get(meth, "final_epistemic")
+        if gate_score_key == "none":
+            gate_score_key = "final_epistemic"
         ab_auroc, ab_lo, ab_hi = _seed_bootstrap_auroc(
             bucket,
             label_fn=lambda e: 1 if e["regime"] == "unanswerable_boundary" else 0,
-            score_fn=lambda e: float(e["final_epistemic"]),
+            score_fn=lambda e, k=gate_score_key: float(e.get(k, e["final_epistemic"])),
             filter_fn=None,
             n_boot=2000,
             seed=101,
@@ -536,18 +615,47 @@ def summarize_benchmark(
         ov_summary["abstention_auroc_ci_low"] = ab_lo
         ov_summary["abstention_auroc_ci_high"] = ab_hi
 
-        # Selective error AUROC across answerable queries (final_epistemic predicting not exact_match)
-        sel_auroc, sel_lo, sel_hi = _seed_bootstrap_auroc(
-            bucket,
-            label_fn=lambda e: 1 if not bool(e["exact_match"]) else 0,
-            score_fn=lambda e: float(e["final_epistemic"]),
-            filter_fn=lambda e: e["regime"] != "unanswerable_boundary",
-            n_boot=2000,
-            seed=202,
+        # Round-2 Q2: Selective error AUROC STRICTLY over ANSWERED episodes (not abstained!).
+        # Abstentions are NEVER counted as errors; returns None when undefined (0 wrong or 0 right).
+        all_meth_eps = [e for eps in bucket.values() for e in eps]
+        answered_eps = [e for e in all_meth_eps if not bool(e["abstained"])]
+        wrong_answered = [e for e in answered_eps if not bool(e["calibrated_correct"])]
+        wrong_answerable = [
+            e
+            for e in answered_eps
+            if e["regime"] != "unanswerable_boundary" and not bool(e["exact_match"])
+        ]
+        ov_summary["n_answered"] = len(answered_eps)
+        ov_summary["n_wrong_answered"] = len(wrong_answered)
+        ov_summary["n_wrong_answerable"] = len(wrong_answerable)
+        ov_summary["answered_error_rate"] = (
+            float(len(wrong_answered) / len(answered_eps)) if answered_eps else 0.0
         )
-        ov_summary["selective_error_auroc"] = sel_auroc
-        ov_summary["selective_error_auroc_ci_low"] = sel_lo
-        ov_summary["selective_error_auroc_ci_high"] = sel_hi
+
+        if answered_eps and 0 < len(wrong_answered) < len(answered_eps):
+            sel_auroc, sel_lo, sel_hi = _seed_bootstrap_auroc(
+                bucket,
+                label_fn=lambda e: 1 if not bool(e["calibrated_correct"]) else 0,
+                score_fn=lambda e, k=gate_score_key: float(e.get(k, e["final_epistemic"])),
+                filter_fn=lambda e: not bool(e["abstained"]),
+                n_boot=2000,
+                seed=202,
+            )
+            ov_summary["selective_error_auroc"] = sel_auroc
+            ov_summary["selective_error_auroc_ci_low"] = sel_lo
+            ov_summary["selective_error_auroc_ci_high"] = sel_hi
+        else:
+            ov_summary["selective_error_auroc"] = None
+            ov_summary["selective_error_auroc_ci_low"] = None
+            ov_summary["selective_error_auroc_ci_high"] = None
+
+        # Round-2 Q2: Risk-Coverage curves and AURC (both EU and total entropy H)
+        ov_summary["risk_coverage_eu"] = compute_risk_coverage_aurc(all_meth_eps, "final_epistemic")
+        ov_summary["risk_coverage_h"] = compute_risk_coverage_aurc(
+            all_meth_eps, "final_total_entropy"
+        )
+        ov_summary["aurc_eu"] = ov_summary["risk_coverage_eu"]["aurc"]
+        ov_summary["aurc_h"] = ov_summary["risk_coverage_h"]["aurc"]
 
         overall_by_method[meth] = ov_summary
         overall_seed_means[meth] = s_means
