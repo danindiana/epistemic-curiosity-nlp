@@ -2439,9 +2439,9 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         # Round-10 D5 / Round-11 E7 / v0.14.0: Positive invalidation phrases containing "no"/"not" as part of
         # the invalidation predicate itself ("no longer valid/trustworthy", "should/must not be used/trusted/relied on/cited",
         # "do not use/trust/rely on/cite") — evaluated guarded strictly against conditionals and scoped by metric/value!
-        _anaph_nouns = (
-            rf"(?:{_DEPRECATION_OBJECT_NOUNS}|latency|throughput|accuracy|power|memory|bandwidth)"
-        )
+        # Bare metric nouns (latency/power/...) require an explicit back-reference (this/that/above/here)
+        # so positive assertions like "The reported latency of X is 14 ms; the wrong draft was dropped" NEVER self-deprecate!
+        _metric_nouns = r"(?:latency|throughput|accuracy|power|memory|bandwidth)"
         if (
             not is_cond_only
             and len(seg) < 4000
@@ -2449,8 +2449,9 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 (
                     "no longer" in seg_low
                     and re.search(
-                        rf"\b(?:(?:this|that|the\s+(?:above|present|current|quoted|given|preceding|listed|reported|stated))\s+(?:[a-z0-9]+\s+){{0,3}}?{_anaph_nouns}|"
-                        rf"the\s+(?:[a-z0-9]+\s+){{0,3}}?{_anaph_nouns}\s+(?:above|here|quoted|given|shown|listed|reported|stated))\s+"
+                        rf"\b(?:(?:this|that|the\s+(?:above|present|current|quoted|given|preceding|listed|reported|stated))\s+(?:[a-z0-9]+\s+){{0,3}}?{_DEPRECATION_OBJECT_NOUNS}|"
+                        rf"(?:this|that|the\s+(?:above|preceding))\s+(?:[a-z0-9]+\s+){{0,2}}?{_metric_nouns}|"
+                        rf"the\s+(?:[a-z0-9]+\s+){{0,3}}?(?:{_DEPRECATION_OBJECT_NOUNS}|{_metric_nouns})\s+(?:above|here|quoted|given|shown|listed|reported|stated))\s+"
                         r"(?:is|are|was|were)\s+no\s+longer\s+(?:valid|accurate|current|correct|active|reliable|usable|trustworthy|credible|dependable|sound)\b",
                         seg_low,
                     )
@@ -2458,11 +2459,13 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 or (
                     "not" in seg_low
                     and re.search(
-                        rf"\b(?:this|that|the\s+(?:[a-z0-9]+\s+){{0,3}}?){_anaph_nouns}"
+                        rf"\b(?:(?:this|that|the\s+(?:[a-z0-9]+\s+){{0,3}}?){_DEPRECATION_OBJECT_NOUNS}|"
+                        rf"(?:this|that|the\s+(?:above|preceding)\s+(?:[a-z0-9]+\s+){{0,2}}?){_metric_nouns}|"
+                        rf"the\s+(?:[a-z0-9]+\s+){{0,3}}?{_metric_nouns}\s+(?:above|here|quoted|given|shown|listed|reported|stated))"
                         r"(?:\s+(?:above|here|quoted|given|shown|listed|reported|stated)){0,2}\s+"
                         r"(?:should|must|ought)\s+not\s+(?:to\s+)?be\s+(?:used|trusted|relied\s+(?:on|upon)|cited|kept|treated\s+as\s+valid)\b|"
                         rf"\b(?:do\s+not|don't)\s+(?:use|trust|rely\s+(?:on|upon)|cite)\s+"
-                        rf"(?:this|that|the)\s+(?:[a-z0-9]+\s+){{0,3}}?{_anaph_nouns}\b",
+                        rf"(?:this|that|the)\s+(?:[a-z0-9]+\s+){{0,3}}?{_DEPRECATION_OBJECT_NOUNS}\b",
                         seg_low,
                     )
                 )
@@ -2484,8 +2487,9 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             # Round-9 C6 / Round-10 D5 / Round-11 E7 / v0.14.0: Mechanism-based anaphoric withdrawal detector!
             # Any non-negated, non-conditional segment in the same document combining:
             #   (a) an anaphoric measurement target (this/that/the above/here/quoted/given/preceding +
-            #       measurement or metric noun, OR matching entity + measurement noun — rejecting unrelated
-            #       hardware nouns, mismatched years, and plural prior-series 'earlier/original/old readings'),
+            #       measurement noun, OR explicit back-referential this/that/above/here + metric noun,
+            #       OR matching entity + measurement noun — rejecting unrelated hardware nouns,
+            #       mismatched years, and plural prior-series 'earlier/original/old readings'),
             #   (b) a withdrawal/invalidation predicate (active/imperative/passive/copular/verdict).
             _seg_has_unrel_hw = bool(
                 re.search(
@@ -2507,10 +2511,11 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             _is_anaphoric_target = bool(
                 re.search(
                     rf"\b(?:this|that|the\s+(?:above|present|current|quoted|given|preceding|listed|reported|stated))\s+"
-                    rf"(?:[a-z0-9]+\s+){{0,3}}?{_anaph_nouns}\b|"
-                    rf"\bthe\s+(?:[a-z0-9]+\s+){{0,4}}?{_anaph_nouns}\s+"
+                    rf"(?:[a-z0-9]+\s+){{0,3}}?{_DEPRECATION_OBJECT_NOUNS}\b|"
+                    rf"\b(?:this|that|the\s+(?:above|preceding))\s+(?:[a-z0-9]+\s+){{0,2}}?{_metric_nouns}\b|"
+                    rf"\bthe\s+(?:[a-z0-9]+\s+){{0,4}}?(?:{_DEPRECATION_OBJECT_NOUNS}|{_metric_nouns})\s+"
                     r"(?:above|here|quoted\s+here|given\s+above|shown\s+above|listed\s+above|stated\s+above)\b|"
-                    rf"\b(?:this|that)\s+[a-z0-9]+\s+(?:[a-z0-9]+\s+)?{_anaph_nouns}\b",
+                    rf"\b(?:this|that)\s+[a-z0-9]+\s+(?:[a-z0-9]+\s+)?{_DEPRECATION_OBJECT_NOUNS}\b",
                     seg_low,
                 )
             ) or (

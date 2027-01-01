@@ -4075,7 +4075,7 @@ def test_r12_e6_e7_e8_e9_e10_authority_40_withdrawals_negation_links_md_verifier
     vspec.loader.exec_module(vmod)
     vdir = tmp_path / "vrepo_e10"
     shutil.copytree(repo_root / "results", vdir / "results")
-    for fn in ("README.md", "preregistration.json", "recommendations9.md", "recommendations10.md", "recommendations11.md"):
+    for fn in ("README.md", "recommendations9.md", "recommendations10.md", "recommendations11.md"):
         shutil.copy2(repo_root / fn, vdir / fn)
     import re as _re_e10
 
@@ -4175,6 +4175,15 @@ def test_r13_v0130_sweep_qualifier_canon_withdrawal_scoping_and_no_metric(tmp_pa
         16,
     )
     assert compute_belief_uncertainty_for_claims("What is the latency of MarlinCore42?", [d_by]).best_candidate is None
+
+    # Positive assertion mentioning 'the reported <metric>' alongside a dropped draft MUST NOT self-deprecate!
+    d_pos_rep = Document(
+        "pr",
+        "R",
+        "The reported latency of MarlinCore42 is 14 ms; the wrong draft was dropped.",
+        14,
+    )
+    assert any(c.value == "14 ms" and not c.is_deprecated for c in extract_claims(d_pos_rep))
 
     # 3. Fresh withdrawal predicates & metric-noun anaphors MUST abstain
     for idx, fn_s in enumerate(
