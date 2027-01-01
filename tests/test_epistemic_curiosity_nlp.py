@@ -2843,13 +2843,15 @@ def test_r8_b9_b10_b11_b12_verifier_metrics_copies_markdown_mcp(tmp_path: pathli
         cl_t = extract_claims(Document(f"tgt_{idx}", "R", tgt, 8))
         assert not [c for c in cl_t if c.predicate == "latency"], f"Extracted target as reading: {tgt!r} -> {cl_t}"
 
-    # 3. B11: Two differently-wrapped forwards + re-dated forward collapse into 1 source!
-    orig = "KestrelNet12 uses VexaCore34 across rack telemetry lines in building four."
+    # 3. B11/C1: Two differently-wrapped forwards of a substantive report (>= 20 shingles) collapse into 1 source!
+    orig = (
+        "Dated 2025-02-10. KestrelNet12 uses VexaCore34 across rack telemetry lines in building four, "
+        "confirmed during thermal calibration sweeps across production compute shelves after cold soak testing."
+    )
     fwd1 = f"Forwarded from Ops Desk: {orig}"
     fwd2 = f"Copied for quarterly archive log: {orig}"
-    fwd3 = f"Dated 2025-02-10. Re-posted note: {orig}"
-    cl_fwds = _cluster_duplicate_docs(["o", "f1", "f2", "f3"], {"o": orig, "f1": fwd1, "f2": fwd2, "f3": fwd3})
-    assert len(cl_fwds) == 1, f"Wrapped/re-dated forwards inflated source count: {cl_fwds}"
+    cl_fwds = _cluster_duplicate_docs(["o", "f1", "f2"], {"o": orig, "f1": fwd1, "f2": fwd2})
+    assert len(cl_fwds) == 1, f"Wrapped forwards of substantive report inflated source count: {cl_fwds}"
 
     # 4. B12: Multi-system Markdown chunk nearest heading + Chip/Latency (ms) table + bullet (was 90 ms)
     md_dir = tmp_path / "md_docs"
@@ -2894,4 +2896,345 @@ def test_r8_b9_b10_b11_b12_verifier_metrics_copies_markdown_mcp(tmp_path: pathli
     q_tiny = QueryTask("qt", "What is the latency of VexaCore34?", "clean_multihop", "inference", (), "14 ms", seed_entities=("VexaCore34",))
     ep_tiny = run_rag_episode("c_q_hybrid_curiosity", tiny_doc, q_tiny, seed=5403, token_budget=1)
     assert ep_tiny.total_tokens_read == 0 and ep_tiny.abstained
+
+
+# ==============================================================================
+# Round-9 Audit Remediation Tests (C1-C11) - Fresh wordings, DEV-only seeds 5500+
+# ==============================================================================
+
+
+def test_r9_c1_source_counting_monotonicity_and_short_notes() -> None:
+    """Round-9 C1/J1 & J10:
+    - Adding a 1-line note repeating the true link NEVER collapses 3 independent dated true reports
+      into 1 source or flips a 3-vs-2 majority to the false answer!
+    - Property test over 30 randomized corpora: adding a page supporting the winning side never
+      lowers the winning side's independent source count.
+    - Deduplicating 4,000 pages finishes in < 1.0 s (J10).
+    """
+    import time
+
+    from epistemic_curiosity_nlp.rag_agent import (
+        _cluster_duplicate_docs,
+        compute_belief_uncertainty_for_claims,
+    )
+
+    # 1. Exact J1 regression check: 3 independent dated true reports + 2 false + 1 short true note
+    base_docs = [
+        Document("t1", "R", "Dated 2024-01-12. Operations log alpha recorded bench wiring across bay one. KestrelNet12 uses VexaCore34.", 16),
+        Document("t2", "R", "Dated 2024-04-18. Metrology dossier beta audited shelf cooling in wing two. KestrelNet12 uses VexaCore34.", 16),
+        Document("t3", "R", "Dated 2024-07-22. Field ledger gamma inspected rack firmware in hall three. KestrelNet12 uses VexaCore34.", 16),
+        Document("f1", "R", "Dated 2024-02-05. Draft note delta listed prototype boards in annex four. KestrelNet12 uses QuorvaChip77.", 16),
+        Document("f2", "R", "Dated 2024-05-19. Inventory sheet epsilon logged spare cages in vault five. KestrelNet12 uses QuorvaChip77.", 16),
+        Document("v1", "R", "VexaCore34 reported latency of 12 ms.", 6),
+        Document("v2", "R", "QuorvaChip77 reported latency of 90 ms.", 6),
+    ]
+    q = "What is the latency of the subsystem used by KestrelNet12?"
+    u_base = compute_belief_uncertainty_for_claims(q, base_docs)
+    assert u_base.best_candidate == "12 ms"
+
+    for extra_note in (
+        Document("n1", "R", "KestrelNet12 uses VexaCore34.", 4),
+        Document("n2", "R", "Dated 2024-09-01. KestrelNet12 uses VexaCore34.", 6),
+    ):
+        u_plus = compute_belief_uncertainty_for_claims(q, [*base_docs, extra_note])
+        assert u_plus.best_candidate == "12 ms", f"Short true note flipped answer: {u_plus}"
+
+    # 2. Property test over 30 randomized corpora: adding a supporting doc never lowers source count!
+    rng = np.random.default_rng(5501)
+    vocab = [
+        "corridor", "telemetry", "sensor", "switch", "cabinet", "shelf", "ledger", "inspection",
+        "thermal", "voltage", "chassis", "fixture", "archive", "console", "harness", "panel",
+        "protocol", "gateway", "bridge", "relay", "module", "kernel", "metric", "probe",
+    ]
+    for trial in range(30):
+        n_docs = int(rng.integers(2, 6))
+        texts: dict[str, str] = {}
+        for i in range(n_docs):
+            filler = " ".join(rng.choice(vocab, size=int(rng.integers(10, 22))).tolist())
+            texts[f"d{i}"] = f"Dated 2024-0{i + 1}-15. {filler}. KestrelNet12 uses VexaCore34."
+        before_cnt = len(_cluster_duplicate_docs(list(texts.keys()), texts))
+        # Add either a short note, a copy, or a brand-new report supporting the same link
+        mode = trial % 3
+        if mode == 0:
+            texts["extra"] = "KestrelNet12 uses VexaCore34."
+        elif mode == 1:
+            texts["extra"] = f"Forwarded: {texts['d0']}"
+        else:
+            filler = " ".join(rng.choice(vocab, size=18).tolist())
+            texts["extra"] = f"Dated 2024-11-20. {filler}. KestrelNet12 uses VexaCore34."
+        after_cnt = len(_cluster_duplicate_docs(list(texts.keys()), texts))
+        assert after_cnt >= before_cnt, f"Adding supporting doc dropped cluster count {before_cnt} -> {after_cnt}"
+
+    # 3. J10 performance: 4,000 pages clustered in < 1.0 s!
+    bulk_texts = {
+        f"b{i}": f"Dated 2024-01-{(i % 28) + 1:02d}. Bench note {i % 50} logged chassis rack {i % 40}. KestrelNet12 uses VexaCore34."
+        for i in range(4000)
+    }
+    t0 = time.perf_counter()
+    cl_bulk = _cluster_duplicate_docs(list(bulk_texts.keys()), bulk_texts)
+    elapsed = time.perf_counter() - t0
+    assert len(cl_bulk) >= 10 and elapsed < 1.0, f"4,000-page clustering too slow: {elapsed:.2f}s"
+
+
+def test_r9_c5_c6_c7_uncertain_depth_status_negation_and_links() -> None:
+    """Round-9 C5/C6/C7 (J3, J4, J5, J7):
+    - C5/J7: Trailing adjuncts after root don't add hops; 2-part question works; uncertain-depth
+      unseen question falls back to unambiguous linked component while raising uncertainty.
+    - C6/J3: 'The original X measurements were withdrawn', 'The 2023 X measurements were superseded',
+      'The X temperature figures were retracted' never self-deprecate latency; 'has been retracted',
+      'RETRACTED.', 'This reading was wrong' DO abstain; 'corrected to 15 ms' updates value.
+    - C7/J4/J5: 'and'/'but' clause value negation; copular/passive-in non-links; ticket/FY/PO codes;
+      parenthetical link aside.
+    """
+    from epistemic_curiosity_nlp.rag_agent import _parse_question, compute_belief_uncertainty_for_claims
+
+    aud = SheafConsistencyAuditor()
+
+    # 1. C5/J7: Trailing adjuncts + 2-part question + uncertain-depth fallback
+    docs_1h = [
+        Document("l1", "R", "KestrelNet12 uses VexaCore34.", 5),
+        Document("v1", "R", "VexaCore34 reported latency of 14 ms.", 6),
+    ]
+    for q_adj in (
+        "What is the latency of the subsystem used by KestrelNet12 as printed in the manual?",
+        "What is the latency of the subsystem used by KestrelNet12 installed in the north hall?",
+        "What is the latency of the subsystem used by KestrelNet12 inside the lab?",
+        "Which subsystem does KestrelNet12 use, and what is its latency?",
+    ):
+        pq = _parse_question(q_adj)
+        assert pq.requested_hops == 1, f"Wrong hop count on {q_adj!r}: {pq}"
+        u = compute_belief_uncertainty_for_claims(q_adj, docs_1h)
+        assert u.best_candidate == "14 ms", f"Failed on {q_adj!r}: {u}"
+
+    # Uncertain-depth unseen phrasing falls back to unambiguous linked component (and stays higher EU than direct)
+    q_unseen = "For KestrelNet12, please look up the latency figure from the piece it talks to."
+    u_unseen = compute_belief_uncertainty_for_claims(q_unseen, docs_1h)
+    u_known = compute_belief_uncertainty_for_claims("What is the latency of the subsystem used by KestrelNet12?", docs_1h)
+    assert u_unseen.best_candidate == "14 ms" and u_unseen.epistemic > u_known.epistemic
+    # Direct 0-hop question still abstains cleanly!
+    assert compute_belief_uncertainty_for_claims("What is the latency of KestrelNet12?", docs_1h).best_candidate is None
+
+    # 2. C6/J3: Status sentences on NEW report never self-deprecate; 'has been retracted' / 'RETRACTED.' / 'corrected to'
+    old_d = Document("o", "N", "ApexCore51 reported latency of 90 ms. Dated 2024-02-01.", 10)
+    for idx, safe_extra in enumerate(
+        (
+            "The original ApexCore51 measurements were withdrawn.",
+            "The 2023 ApexCore51 measurements were superseded.",
+            "The ApexCore51 temperature figures were retracted after the sensor failed.",
+        )
+    ):
+        new_d = Document(f"n_{idx}", "N", f"ApexCore51 reported latency of 12 ms. Dated 2024-08-15. {safe_extra}", 18)
+        ws = aud.analyze(extract_claims(old_d) + extract_claims(new_d), prefer_latest=True)
+        assert len(ws) == 1 and ws[0].resolved and ws[0].resolution_doc_id == new_d.doc_id, f"Failed on {safe_extra}"
+
+    for idx, ret_text in enumerate(
+        (
+            "ApexCore51 reported latency of 12 ms. The ApexCore51 reading has been retracted.",
+            "ApexCore51 reported latency of 12 ms. RETRACTED.",
+            "ApexCore51 reported latency of 12 ms. This reading was wrong.",
+        )
+    ):
+        u_r = compute_belief_uncertainty_for_claims("What is the latency of ApexCore51?", [Document(f"r_{idx}", "N", ret_text, 12)])
+        assert u_r.best_candidate is None, f"Failed to abstain on {ret_text!r}: {u_r}"
+
+    d_corr = Document("corr", "N", "ApexCore51 reported latency of 90 ms. This reading was later corrected to 15 ms.", 14)
+    u_corr = compute_belief_uncertainty_for_claims("What is the latency of ApexCore51?", [d_corr])
+    assert u_corr.best_candidate == "15 ms", f"Failed 'corrected to': {u_corr}"
+
+    # 3. C7/J4: Coordinated 'and'/'but' value negation
+    for idx, sent in enumerate(
+        (
+            "VexaCore34 reported latency of 12 ms, and the spare fan was not running.",
+            "The spare fan was not running, but VexaCore34 reported latency of 12 ms.",
+            "VexaCore34 reported latency of 12 ms and never overheated.",
+        )
+    ):
+        cl = extract_claims(Document(f"j4_{idx}", "R", sent, 14))
+        assert any(c.subject == "VexaCore34" and c.value == "12 ms" and c.polarity > 0 for c in cl), f"Dropped {sent!r}: {cl}"
+
+    # 4. C7/J5: Copular & passive-in non-links, reference codes, parenthetical aside
+    for idx, bad_l in enumerate(
+        (
+            "KestrelNet12 is a cheaper alternative to NimbusGrid44.",
+            "KestrelNet12 is the direct successor to NimbusGrid44.",
+            "KestrelNet12 is very similar to NimbusGrid44.",
+            "KestrelNet12 came second to NimbusGrid44.",
+            "KestrelNet12 is superior in most respects to NimbusGrid44.",
+            "NimbusGrid44 is mentioned in KestrelNet12 training slides.",
+        )
+    ):
+        cl = extract_claims(Document(f"j5_bad_{idx}", "R", bad_l, 10))
+        pos_links = [c for c in cl if c.polarity > 0 and c.predicate in ("uses", "operates_on", "depends_on", "relies_on", "connects_to", "linked_to")]
+        assert not pos_links, f"Spurious link from {bad_l!r}: {pos_links}"
+
+    c_tkt = extract_claims(Document("tkt", "R", "KestrelNet12 uses VexaCore34 (ticket INC4021).", 7))
+    assert any(c.subject == "KestrelNet12" and c.value == "VexaCore34" and c.polarity > 0 for c in c_tkt)
+    assert not any(c.value == "INC4021" or c.subject == "INC4021" for c in c_tkt)
+
+    for idx, code_val in enumerate(("In FY25, VexaCore34 reported latency of 12 ms.", "Order PO4512: VexaCore34 reported latency of 12 ms.")):
+        cl = extract_claims(Document(f"cv_{idx}", "R", code_val, 10))
+        assert any(c.subject == "VexaCore34" and c.value == "12 ms" for c in cl), f"Dropped reading with code {code_val!r}: {cl}"
+
+    c_paren = extract_claims(Document("par", "R", "KestrelNet12 (benchmarked in March) runs on VexaCore34.", 8))
+    assert any(c.subject == "KestrelNet12" and c.value == "VexaCore34" and c.polarity > 0 for c in c_paren)
+
+
+def test_r9_c8_c9_c10_c11_verifier_markdown_qualifiers_and_cli_mcp(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Round-9 C8/C9/C10/C11 (J6, J8, J9, J10):
+    - C8: Verifier catches git_dirty=True, zero git_sha, wrong prereg hash, low episode count,
+      stub symbolic checks, tampered summary vs archive, comment-hidden markers, and stray rows before/indented.
+    - C9/J8: Long Markdown heading stack preserves parent entity, separates nested systems, skips fenced code blocks.
+    - C10/J9: Post-nominal & general statistical qualifiers ('when idle', 'in sleep mode', 'maximum'/'average'/'minimum').
+    - C11/J10: CLI budget=1 prints '0 tokens read', MCP omits 'calibrated_correct', bullet '(was' linear time.
+    """
+    import importlib.util
+    import os
+    import shutil
+    import time
+
+    from epistemic_curiosity_nlp.auditor import load_documents_from_paths
+    from epistemic_curiosity_nlp.cli import main as cli_main
+    from epistemic_curiosity_nlp.mcp_server import handle_jsonrpc_message
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    # 1. C8: Deep verify_readme_tables.py fuzz checks
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    vpath = repo_root / "experiments" / "verify_readme_tables.py"
+    spec = importlib.util.spec_from_file_location("verify_readme_tables_r9", vpath)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    vdir = tmp_path / "vrepo"
+    shutil.copytree(repo_root / "results", vdir / "results")
+    blocks = mod.render_all_tables(vdir)
+    base_readme = "## Pre-Registered Benchmark Results\n\n" + "\n\n".join(
+        f"<!-- AUTO:{k}:START -->\n{v}\n<!-- AUTO:{k}:END -->" for k, v in blocks.items()
+    )
+    (vdir / "README.md").write_text(base_readme, encoding="utf-8")
+    assert mod.verify_readme(vdir) == []
+
+    # Stray row BEFORE table / indented by space / after prose
+    (vdir / "README.md").write_text(
+        base_readme.replace("<!-- AUTO:TABLE_1:START -->", "  | stray | 99% |\n<!-- AUTO:TABLE_1:START -->"),
+        encoding="utf-8",
+    )
+    assert any("STRAY" in e for e in mod.verify_readme(vdir))
+
+    # Hidden inside enclosing HTML comment
+    (vdir / "README.md").write_text(
+        base_readme.replace("<!-- AUTO:TABLE_1:START -->", "<!-- hidden <!-- AUTO:TABLE_1:START -->"),
+        encoding="utf-8",
+    )
+    assert mod.verify_readme(vdir)
+
+    # Manifest git_dirty=True, zero SHA, and stub symbolic file
+    (vdir / "README.md").write_text(base_readme, encoding="utf-8")
+    man_p = vdir / "results/manifest.json"
+    orig_man = json.loads(man_p.read_text(encoding="utf-8"))
+
+    bad_man = json.loads(json.dumps(orig_man))
+    bad_man["git"]["git_dirty"] = True
+    man_p.write_text(json.dumps(bad_man), encoding="utf-8")
+    assert any("git_dirty" in e for e in mod.verify_readme(vdir))
+
+    bad_man2 = json.loads(json.dumps(orig_man))
+    bad_man2["git"]["git_sha"] = "0" * 40
+    man_p.write_text(json.dumps(bad_man2), encoding="utf-8")
+    assert any("git_sha" in e for e in mod.verify_readme(vdir))
+
+    bad_man3 = json.loads(json.dumps(orig_man))
+    bad_man3["total_episodes"] = 1
+    man_p.write_text(json.dumps(bad_man3), encoding="utf-8")
+    assert any("total_episodes" in e for e in mod.verify_readme(vdir))
+    man_p.write_text(json.dumps(orig_man), encoding="utf-8")
+
+    sym_p = vdir / "results/symbolic_verification.json"
+    orig_sym = sym_p.read_text(encoding="utf-8")
+    sym_p.write_text(json.dumps([{"passed": True}] * 5), encoding="utf-8")
+    assert any("symbolic_verification.json" in e for e in mod.verify_readme(vdir))
+    sym_p.write_text(orig_sym, encoding="utf-8")
+
+    # Tampered summary JSON vs untouched .jsonl.gz archive!
+    sum_p = vdir / "results/aggregated_summary.json"
+    orig_sum = sum_p.read_text(encoding="utf-8")
+    tampered_sum = json.loads(orig_sum)
+    tampered_sum["heldout"]["overall_by_method"]["fisher_rao_retrieval_rag"]["calibrated_acc"]["mean"] = 0.999
+    sum_p.write_text(json.dumps(tampered_sum), encoding="utf-8")
+    assert any("recomputed" in e for e in mod.verify_readme(vdir))
+    sum_p.write_text(orig_sum, encoding="utf-8")
+
+    # 2. C9/J8: Long Markdown heading stack + nested multi-system headings + fenced code block
+    md_dir = tmp_path / "md_j8"
+    md_dir.mkdir()
+    (md_dir / "long_parent.md").write_text(
+        "# VexaCore34\n\n"
+        + ("Commissioning telemetry log paragraph for first test sweep. " * 24)
+        + "\n\n## Bench results for week nine\n\n"
+        + ("Extended runtime notes describing chamber airflow and sensors. " * 24)
+        + "\n\n- latency: 12 ms\n",
+        encoding="utf-8",
+    )
+    (md_dir / "nested.md").write_text(
+        "# Lab\n\n## VexaCore34\n### Results\n- latency: 12 ms\n\n## NovaChip55\n### Results\n- latency: 44 ms\n",
+        encoding="utf-8",
+    )
+    (md_dir / "codeblock.md").write_text(
+        "# VexaCore34\n\n```bash\n# NovaChip55 setup\necho ok\n```\n\n- latency: 18 ms\n",
+        encoding="utf-8",
+    )
+    md_docs = load_documents_from_paths([md_dir], chunk_words=100)
+    md_claims = [c for d in md_docs for c in extract_claims(d)]
+    assert any(c.subject == "VexaCore34" and c.value == "12 ms" for c in md_claims)
+    assert not any("Bench results" in c.subject for c in md_claims)
+    assert any(c.subject == "NovaChip55" and c.value == "44 ms" for c in md_claims)
+    assert any(c.subject == "VexaCore34" and c.value == "18 ms" for c in md_claims)
+    assert not any(c.subject == "NovaChip55" and c.value == "18 ms" for c in md_claims)
+
+    # 3. C10/J9: Post-nominal & general statistical qualifiers
+    d_q1 = Document("q1", "R", "VexaCore34 drew 5 W of power when idle.", 8)
+    d_q2 = Document("q2", "R", "VexaCore34 reported power of 5 W in sleep mode.", 9)
+    d_q3 = Document("q3", "R", "VexaCore34 reported maximum latency of 80 ms.", 7)
+    assert compute_belief_uncertainty_for_claims("What is the power of VexaCore34?", [d_q1]).best_candidate is None
+    assert compute_belief_uncertainty_for_claims("What is the idle power of VexaCore34?", [d_q1]).best_candidate == "5 W"
+    assert compute_belief_uncertainty_for_claims("What is the power of VexaCore34?", [d_q2]).best_candidate is None
+    assert compute_belief_uncertainty_for_claims("What is the sleep power of VexaCore34?", [d_q2]).best_candidate == "5 W"
+    assert compute_belief_uncertainty_for_claims("What is the average latency of VexaCore34?", [d_q3]).best_candidate is None
+    assert compute_belief_uncertainty_for_claims("What is the minimum latency of VexaCore34?", [d_q3]).best_candidate is None
+    assert compute_belief_uncertainty_for_claims("What is the maximum latency of VexaCore34?", [d_q3]).best_candidate == "80 ms"
+
+    # 4. C11/J10: CLI budget=1 prints '0 tokens read', MCP omits 'calibrated_correct', bullet '(was' linear time
+    sample_p = tmp_path / "one.md"
+    sample_p.write_text("# VexaCore34\nVexaCore34 reported latency of 14 ms across repeated runs in bay one.\n", encoding="utf-8")
+    rc = cli_main(["query", "What is the latency of VexaCore34?", "--corpus", str(sample_p), "--budget", "1"])
+    assert rc == 0
+    captured = capsys.readouterr().out
+    assert "0 tokens read" in captured
+
+    old_v = os.environ.get("ECNLP_ALLOWED_ROOTS")
+    os.environ["ECNLP_ALLOWED_ROOTS"] = str(tmp_path)
+    try:
+        mcp_q = handle_jsonrpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": {
+                    "name": "ecnlp_query_documents",
+                    "arguments": {"question": "What is the latency of VexaCore34?", "paths": [str(sample_p)]},
+                },
+            }
+        )
+        assert mcp_q is not None and not mcp_q["result"].get("isError")
+        payload_q = json.loads(mcp_q["result"]["content"][0]["text"])
+        assert "calibrated_correct" not in payload_q
+    finally:
+        if old_v is None:
+            os.environ.pop("ECNLP_ALLOWED_ROOTS", None)
+        else:
+            os.environ["ECNLP_ALLOWED_ROOTS"] = old_v
+
+    t_b0 = time.perf_counter()
+    _ = extract_claims(Document("dos", "R", "- latency: 12 ms " + "(was " * 32000, 32005))
+    assert (time.perf_counter() - t_b0) < 0.25
 

@@ -16,9 +16,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
 import json
 import pathlib
+import re
 import sys
+from collections import defaultdict
 from typing import Any
 
 REQUIRED_JSON_FILES: tuple[str, ...] = (
@@ -223,7 +227,42 @@ def render_all_tables(repo_root: pathlib.Path) -> dict[str, str]:
             f" | {p_b} |"
         )
 
+    # =========================================================================
+    # Prose Stats Block (Round-9 C8: exact-verified key prose numbers!)
+    # =========================================================================
+    fr_ho = summary["heldout"]["overall_by_method"]["fisher_rao_retrieval_rag"]
+    fr_ho2 = summary["heldout2"]["overall_by_method"]["fisher_rao_retrieval_rag"]
+    fr_dv = summary["dev"]["overall_by_method"]["fisher_rao_retrieval_rag"]
+    en_ho = summary["heldout"]["overall_by_method"]["entropy_only_rag"]
+    en_ho2 = summary["heldout2"]["overall_by_method"]["entropy_only_rag"]
+    fr_net_ho = round(fr_ho["calibrated_acc"]["mean"] * 600) - int(fr_ho["n_wrong_answered"])
+    fr_net_ho2 = round(fr_ho2["calibrated_acc"]["mean"] * 600) - int(fr_ho2["n_wrong_answered"])
+    en_net_ho = round(en_ho["calibrated_acc"]["mean"] * 600) - int(en_ho["n_wrong_answered"])
+    en_net_ho2 = round(en_ho2["calibrated_acc"]["mean"] * 600) - int(en_ho2["n_wrong_answered"])
+    reg_parts = []
+    for reg in ("clean_multihop", "boilerplate_noisy_tv", "lexical_decoy_trap", "contradiction_audit", "unanswerable_boundary"):
+        rv_dv = 100.0 * summary["dev"]["by_regime_method"][reg]["fisher_rao_retrieval_rag"]["calibrated_acc"]["mean"]
+        rv_ho = 100.0 * summary["heldout"]["by_regime_method"][reg]["fisher_rao_retrieval_rag"]["calibrated_acc"]["mean"]
+        rv_ho2 = 100.0 * summary["heldout2"]["by_regime_method"][reg]["fisher_rao_retrieval_rag"]["calibrated_acc"]["mean"]
+        reg_parts.append(f"`{reg}` `{rv_dv:.1f}% / {rv_ho:.1f}% / {rv_ho2:.1f}%`")
+    ab_fr_ho = summary["eu_vs_h_ablation"]["fisher_rao_retrieval_rag"]
+    ab_fr_ho2 = summary["eu_vs_h_ablation_heldout2"]["fisher_rao_retrieval_rag"]
+    prose_block = (
+        f"*(Auto-verified from `results/*.json`: `fisher_rao_retrieval_rag` reaches "
+        f"`{100.0 * fr_dv['calibrated_acc']['mean']:.1f}%` Dev / "
+        f"`{100.0 * fr_ho['calibrated_acc']['mean']:.1f}%` HO / "
+        f"`{100.0 * fr_ho2['calibrated_acc']['mean']:.1f}%` HO2, "
+        f"Wrong All `{fr_ho['n_wrong_answered']} / {fr_ho2['n_wrong_answered']}`, "
+        f"Net $C-W$ `{fr_net_ho:+d} / {fr_net_ho2:+d}` vs `entropy_only_rag` `{en_net_ho:+d} / {en_net_ho2:+d}`, "
+        f"within-policy AURC(EU vs $H$) `{ab_fr_ho['within_aurc_eu']:.3f} vs {ab_fr_ho['within_aurc_h']:.3f}` HO "
+        f"(`{ab_fr_ho['within_aurc_h_minus_eu']:+.3f}` `[{ab_fr_ho['within_aurc_ci_low']:+.3f}, {ab_fr_ho['within_aurc_ci_high']:+.3f}]`) "
+        f"and `{ab_fr_ho2['within_aurc_eu']:.3f} vs {ab_fr_ho2['within_aurc_h']:.3f}` HO2 "
+        f"(`{ab_fr_ho2['within_aurc_h_minus_eu']:+.3f}` `[{ab_fr_ho2['within_aurc_ci_low']:+.3f}, {ab_fr_ho2['within_aurc_ci_high']:+.3f}]`). "
+        f"Per-regime `fisher_rao_retrieval_rag` [DEV/HO/HO2]: " + ", ".join(reg_parts) + ".)*"
+    )
+
     return {
+        "PROSE_SUMMARY": prose_block,
         "TABLE_1": "\n".join(t1_lines),
         "TABLE_1B": "\n".join(t1b_lines),
         "TABLE_2": "\n".join(t2_lines),
@@ -242,9 +281,65 @@ def _replace_block(text: str, name: str, content: str) -> str:
     return text[:i0] + "\n" + content + "\n" + text[i1:]
 
 
+def _check_archive_recomputation(
+    repo_root: pathlib.Path,
+    manifest: dict[str, Any],
+    summary: dict[str, Any],
+    errors: list[str],
+) -> None:
+    """Recompute calibrated accuracy and wrong-answer counts directly from .jsonl.gz archives
+    and verify archive SHA-256 hashes against manifest.json (Round-9 C8/J6).
+    """
+    splits_meta = manifest.get("splits")
+    if not isinstance(splits_meta, dict) or not {"dev", "heldout", "heldout2"} <= set(splits_meta.keys()):
+        errors.append("INVALID results/manifest.json: missing dev/heldout/heldout2 split metadata.")
+        return
+
+    for sp in ("dev", "heldout", "heldout2"):
+        sp_meta = splits_meta[sp]
+        arch_name = sp_meta.get("archive_file", f"runs_{sp}.jsonl.gz")
+        arch_path = repo_root / "results" / arch_name
+        if not arch_path.exists():
+            errors.append(f"MISSING archive referenced by manifest: results/{arch_name}")
+            continue
+        actual_sha = hashlib.sha256(arch_path.read_bytes()).hexdigest()
+        if sp_meta.get("sha256_gz") and actual_sha != sp_meta["sha256_gz"]:
+            errors.append(f"MISMATCH archive SHA-256 for {arch_name}: manifest={sp_meta['sha256_gz'][:12]} actual={actual_sha[:12]}")
+            continue
+        by_meth_cal: dict[str, list[int]] = defaultdict(list)
+        by_meth_wrong: dict[str, int] = defaultdict(int)
+        n_rows = 0
+        with gzip.open(arch_path, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                m = str(rec["method"])
+                by_meth_cal[m].append(int(bool(rec["calibrated_correct"])))
+                by_meth_wrong[m] += int(bool(rec["wrong_answered"]))
+                n_rows += 1
+        if sp_meta.get("episodes") and n_rows != int(sp_meta["episodes"]):
+            errors.append(f"MISMATCH episode count in {arch_name}: manifest={sp_meta['episodes']} actual={n_rows}")
+        ov = summary.get(sp, {}).get("overall_by_method", {})
+        for m, vals in by_meth_cal.items():
+            if m not in ov:
+                errors.append(f"MISMATCH summary missing method {m!r} in split {sp}")
+                continue
+            recomp_acc = sum(vals) / len(vals)
+            rep_acc = float(ov[m]["calibrated_acc"]["mean"])
+            if abs(recomp_acc - rep_acc) > 1e-9:
+                errors.append(
+                    f"MISMATCH recomputed accuracy for {sp}/{m}: archive={recomp_acc:.6f} summary={rep_acc:.6f}"
+                )
+            if int(by_meth_wrong[m]) != int(ov[m]["n_wrong_answered"]):
+                errors.append(
+                    f"MISMATCH recomputed wrong count for {sp}/{m}: archive={by_meth_wrong[m]} summary={ov[m]['n_wrong_answered']}"
+                )
+
+
 def verify_readme(repo_root: pathlib.Path) -> list[str]:
-    """Check all required JSON files (including schema fields), reject duplicate/stray tables,
-    and verify every AUTO table block matches regenerated output byte-for-byte (Round-8 B9).
+    """Deeply verify results/*.json, archive recomputation, manifest/prereg/log hashes,
+    symbolic check schemas, comment/stray-row tampering, and exact AUTO block equality (Round-9 C8).
     """
     errors: list[str] = []
     readme_path = repo_root / "README.md"
@@ -256,21 +351,87 @@ def verify_readme(repo_root: pathlib.Path) -> list[str]:
     if errors:
         return errors
 
-    # Round-8 B9: Validate non-empty manifest.json & symbolic_verification.json contents!
+    # 1. Deep manifest.json validation (C8/J6)
     manifest = json.loads((repo_root / "results/manifest.json").read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        return ["INVALID results/manifest.json: expected JSON object."]
     for req_k in ("protocol_version", "preregistration_sha256", "git", "total_episodes"):
         if not manifest.get(req_k):
             errors.append(f"INVALID results/manifest.json: missing or empty key {req_k!r}")
+    git_info = manifest.get("git")
+    if not isinstance(git_info, dict):
+        errors.append("INVALID results/manifest.json: 'git' must be an object.")
+    else:
+        if git_info.get("git_dirty") is not False:
+            errors.append(f"INVALID results/manifest.json: git_dirty must be False (got {git_info.get('git_dirty')!r}).")
+        sha = str(git_info.get("git_sha", ""))
+        if not re.fullmatch(r"[0-9a-f]{40}", sha) or set(sha) <= {"0"}:
+            errors.append(f"INVALID results/manifest.json: invalid or zero git_sha {sha!r}.")
+    if int(manifest.get("total_episodes", 0)) < 21600:
+        errors.append(f"INVALID results/manifest.json: total_episodes={manifest.get('total_episodes')} < 21600.")
+
+    # Verify version matches pyproject.toml when present
+    pyproj_p = repo_root / "pyproject.toml"
+    if pyproj_p.exists():
+        vm = re.search(r'^version\s*=\s*"([^"]+)"', pyproj_p.read_text(encoding="utf-8"), re.MULTILINE)
+        if vm is not None and manifest.get("protocol_version") != f"v{vm.group(1)}":
+            errors.append(
+                f"MISMATCH protocol_version: manifest={manifest.get('protocol_version')!r} pyproject=v{vm.group(1)}"
+            )
+
+    # Verify preregistration.json SHA-256 when present
+    prereg_p = repo_root / "preregistration.json"
+    if prereg_p.exists():
+        actual_prereg_sha = hashlib.sha256(prereg_p.read_bytes()).hexdigest()
+        if manifest.get("preregistration_sha256") != actual_prereg_sha:
+            errors.append(
+                f"MISMATCH preregistration_sha256: manifest={str(manifest.get('preregistration_sha256'))[:12]} actual={actual_prereg_sha[:12]}"
+            )
+
+    # Verify results/heldout_run.log hash and header consistency when recorded in manifest (C2/C8)
+    log_sha_exp = manifest.get("heldout_run_log_sha256")
+    log_path = repo_root / "results/heldout_run.log"
+    if log_sha_exp:
+        if not log_path.exists():
+            errors.append("MISSING results/heldout_run.log referenced by manifest.")
+        else:
+            log_bytes = log_path.read_bytes()
+            actual_log_sha = hashlib.sha256(log_bytes).hexdigest()
+            if actual_log_sha != log_sha_exp:
+                errors.append(
+                    f"MISMATCH results/heldout_run.log SHA-256: manifest={str(log_sha_exp)[:12]} actual={actual_log_sha[:12]}"
+                )
+            log_txt = log_bytes.decode("utf-8", errors="replace")
+            if str(manifest.get("protocol_version", "")).upper() not in log_txt:
+                errors.append("MISMATCH results/heldout_run.log missing current protocol_version banner.")
+            if isinstance(git_info, dict) and str(git_info.get("git_sha", "")) not in log_txt:
+                errors.append("MISMATCH results/heldout_run.log missing current git_sha.")
+
+    # 2. Deep symbolic_verification.json validation (C8/J6)
     sym = json.loads((repo_root / "results/symbolic_verification.json").read_text(encoding="utf-8"))
     if (
         not isinstance(sym, list)
         or len(sym) < 5
-        or not all(isinstance(c, dict) and c.get("passed") is True for c in sym)
+        or len({c.get("name") for c in sym if isinstance(c, dict) and c.get("name")}) < 5
+        or not all(
+            isinstance(c, dict)
+            and c.get("passed") is True
+            and bool(c.get("name"))
+            and bool(c.get("mechanism_id"))
+            and bool(c.get("summary"))
+            and isinstance(c.get("witness"), dict)
+            and len(c["witness"]) > 0
+            for c in sym
+        )
     ):
-        errors.append("INVALID results/symbolic_verification.json: expected list of >= 5 passed checks.")
+        errors.append("INVALID results/symbolic_verification.json: expected >= 5 distinct full SymPy check records with passed=True and non-empty witness.")
+
+    summary = json.loads((repo_root / "results/aggregated_summary.json").read_text(encoding="utf-8"))
+    _check_archive_recomputation(repo_root, manifest, summary, errors)
     if errors:
         return errors
 
+    # 3. Verify all AUTO blocks + reject hidden comments and ANY stray table row outside AUTO blocks
     readme = readme_path.read_text(encoding="utf-8")
     expected = render_all_tables(repo_root)
     covered_spans: list[tuple[int, int]] = []
@@ -282,18 +443,53 @@ def verify_readme(repo_root: pathlib.Path) -> list[str]:
         if n_start != 1 or n_end != 1:
             errors.append(f"INVALID markers for {name}: expected 1 start/end pair, found {n_start}/{n_end}.")
             continue
-        i0 = readme.index(start) + len(start)
-        i1 = readme.index(end, i0)
-        covered_spans.append((readme.index(start), i1 + len(end)))
-        actual = readme[i0:i1].strip("\n")
+        s_idx = readme.index(start)
+        e_idx = readme.index(end)
+        if e_idx <= s_idx:
+            errors.append(f"INVALID markers for {name}: END appears before START.")
+            continue
+        # Reject an AUTO block hidden inside an enclosing HTML comment (`<!-- ... <!-- AUTO:`)
+        prefix_before = readme[:s_idx]
+        if prefix_before.rfind("<!--") > prefix_before.rfind("-->"):
+            errors.append(f"INVALID markers for {name}: AUTO block is nested inside an HTML comment.")
+            continue
+        i0 = s_idx + len(start)
+        covered_spans.append((s_idx, e_idx + len(end)))
+        actual = readme[i0:e_idx].strip("\n")
         if actual != exp_block:
-            errors.append(f"MISMATCH in {name}: README block differs from JSON-generated table.")
+            errors.append(f"MISMATCH in {name}: README block differs from JSON-generated output.")
 
-    # Reject stray markdown table rows immediately adjacent to AUTO:TABLE_*:END markers
-    for _, span_end in covered_spans:
-        after = readme[span_end:].lstrip("\r\n")
-        if after.startswith("|"):
-            errors.append("STRAY Markdown table row found immediately outside an AUTO:TABLE block.")
+    # Reject ANY Markdown table row outside AUTO blocks inside the Results region
+    # (spanning from the earliest AUTO block or '## Pre-Registered' to the latest AUTO block + next heading)
+    if covered_spans:
+        res_start = readme.find("## Pre-Registered")
+        region_lo = res_start if res_start >= 0 else min(a for a, _ in covered_spans)
+        region_hi = max(b for _, b in covered_spans)
+        # Extend region_hi to the next top-level '## ' heading after the last AUTO block (or EOF)
+        nxt_h2 = readme.find("\n## ", region_hi)
+        region_hi = nxt_h2 if nxt_h2 >= 0 else len(readme)
+        # Mask covered AUTO spans AND explicitly marked EXTERNAL_TRANSFER_TABLE span
+        ext_s = readme.find("<!-- EXTERNAL_TRANSFER:START -->")
+        ext_e = readme.find("<!-- EXTERNAL_TRANSFER:END -->")
+        mask_spans = list(covered_spans)
+        if ext_s >= 0 and ext_e > ext_s:
+            mask_spans.append((ext_s, ext_e + len("<!-- EXTERNAL_TRANSFER:END -->")))
+        mask_spans.sort()
+        cursor = region_lo
+        unverified_parts: list[str] = []
+        for a, b in mask_spans:
+            if b <= region_lo or a >= region_hi:
+                continue
+            if a > cursor:
+                unverified_parts.append(readme[cursor:a])
+            cursor = max(cursor, b)
+        if cursor < region_hi:
+            unverified_parts.append(readme[cursor:region_hi])
+        for chunk in unverified_parts:
+            for ln in chunk.splitlines():
+                if ln.lstrip().startswith("|"):
+                    errors.append(f"STRAY Markdown table row found outside AUTO blocks in results section: {ln[:60]!r}")
+                    break
     return errors
 
 

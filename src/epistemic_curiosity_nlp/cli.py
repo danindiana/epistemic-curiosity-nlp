@@ -111,7 +111,13 @@ def _cmd_query(args: argparse.Namespace) -> int:
     else:
         print(f"=== Curiosity-Driven RAG ({args.method}) ===")
         print(f"  Question:        {args.question}")
-        print(f"  Answer:          {'[ABSTAINED — high epistemic uncertainty]' if res.abstained else res.predicted_answer}")
+        if res.abstained and res.total_tokens_read == 0:
+            ans_str = "[ABSTAINED — 0 tokens read (budget too small for any document)]"
+        elif res.abstained:
+            ans_str = "[ABSTAINED — high epistemic uncertainty]"
+        else:
+            ans_str = str(res.predicted_answer)
+        print(f"  Answer:          {ans_str}")
         print(f"  Search steps:    {res.num_search_steps} ({res.total_tokens_read} tokens read)")
         print(f"  Final EU / AU:   epistemic={res.final_epistemic:.4f} nats | aleatoric={res.final_aleatoric:.4f} nats")
         print(f"  Mean d_FR shift: {res.mean_belief_shift_fr:.4f} rad")

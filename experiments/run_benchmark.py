@@ -339,13 +339,14 @@ def main() -> None:
 
         frozen_th = PolicyThresholds(abstain_thresholds=abstain_map)
         prereg_payload = {
-            "protocol_version": "v0.9.0",
+            "protocol_version": "v0.10.0",
             "created_utc": started_utc,
             "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
             "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
             "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
             "external_sealed_r7_sha256": "bcc01e30d4aed7db68f40b3e1f76867d01fbba837ed67a6799365c95815c9e11",
             "external_sealed_r8_sha256": "0b55d8c116753d5feb99d34ed97a14ea211398d54388c95fa2e6b033b8780d6d",
+            "external_sealed_r9_sha256": "2054fcb67af6c80b55b613f558a0faef39748f3c756f4a169f223a5e193aba6c",
             "tuning_procedure": (
                 "Single unified dev-split optimizer applied identically to every gated policy: "
                 "on DEV seeds 0..N-1 (budget=1200), choose the median of the threshold plateau on "
@@ -500,24 +501,73 @@ def main() -> None:
 
     finished_utc = datetime.datetime.now(datetime.UTC).isoformat()
     total_elapsed = round(time.perf_counter() - t0, 2)
+    total_episodes = sum(v["episodes"] for v in archive_meta.values())
+
+    # Round-9 C2: Build and write results/heldout_run.log directly from this run, then hash it in manifest.json!
+    log_lines: list[str] = [
+        f"=== V0.10.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===",
+        f"  Git SHA: {git_meta['git_sha']} (dirty={git_meta['git_dirty']}) | Prereg SHA-256: {frozen_th.prereg_sha256}",
+        f"  Total primary RAG episodes: {total_episodes} (dev + heldout + heldout2, + 3 matched-budget sweeps)",
+    ]
+    for sp_name in ("dev", "heldout", "heldout2"):
+        log_lines.append(f"\n================ {sp_name.upper()} SPLIT (B={args.budget}, 5-Regime Macro) ================")
+        ov = split_summaries[sp_name]["overall_by_method"]
+        for m in METHODS:
+            c = ov[m]
+            sel_s = "  None" if c["selective_error_auroc"] is None else f"{c['selective_error_auroc']:6.3f}"
+            log_lines.append(
+                f"  {m:28s} | cal={100*c['calibrated_acc']['mean']:5.1f}% "
+                f"| wrongAll={c['n_wrong_answered']:3d} (ans={c['n_wrong_answerable']:3d}) "
+                f"| tok={c['total_tokens_read']['mean']:5.1f} "
+                f"| aurc_eu={c['aurc_eu']:.3f} "
+                f"| selAUROC={sel_s}"
+            )
+
+    log_lines.append("\n================ HELDOUT MATCHED-BUDGET SWEEP (Calibrated Acc % / Mean Tokens) ================")
+    hdr = f"  {'method':28s}" + "".join(f"{'B=' + str(b):>15s}" for b in BUDGET_SWEEP_TOKENS)
+    log_lines.append(hdr)
+    for m in METHODS:
+        row = f"  {m:28s}"
+        for b in BUDGET_SWEEP_TOKENS:
+            cell = budget_sweep[str(b)][m]
+            row += f"{100*cell['calibrated_acc_mean']:7.1f}%/{cell['mean_tokens']:<5.0f} "
+        log_lines.append(row)
+
+    for ab_label, ab_dict in (("HELDOUT", eu_vs_h), ("HELDOUT2", eu_vs_h_heldout2)):
+        log_lines.append(f"\n================ TRAJECTORY-MATCHED EU vs TOTAL ENTROPY H ABLATION ({ab_label}) ================")
+        for m, ab in ab_dict.items():
+            log_lines.append(
+                f"  {m:28s} | H={100*ab['heldout_acc_h']:5.1f}% | EU={100*ab['heldout_acc_eu']:5.1f}% "
+                f"| EU-H={100*ab['heldout_diff_eu_minus_h']:+5.2f} pp [{100*ab['diff_ci_low']:+.2f},{100*ab['diff_ci_high']:+.2f}] "
+                f"| withinAURC EU={ab['within_aurc_eu']:.3f} H={ab['within_aurc_h']:.3f} "
+                f"| H_overabst={ab['eu_right_h_over_abstains']:2d} H_wrong={ab['eu_right_h_answers_wrong']:2d} H_right={ab['h_right_eu_wrong']:2d}"
+            )
+
+    log_text = "\n".join(log_lines) + "\n"
+    log_path = args.results_dir / "heldout_run.log"
+    log_path.write_text(log_text, encoding="utf-8")
+    log_sha256 = hashlib.sha256(log_path.read_bytes()).hexdigest()
 
     manifest = {
-        "protocol_version": "v0.9.0",
+        "protocol_version": "v0.10.0",
         "started_utc": started_utc,
         "finished_utc": finished_utc,
         "git": git_meta,
         "preregistration_file": args.prereg_path.name,
         "preregistration_sha256": frozen_th.prereg_sha256,
+        "heldout_run_log": "results/heldout_run.log",
+        "heldout_run_log_sha256": log_sha256,
         "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
         "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
         "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
         "external_sealed_r7_sha256": "bcc01e30d4aed7db68f40b3e1f76867d01fbba837ed67a6799365c95815c9e11",
         "external_sealed_r8_sha256": "0b55d8c116753d5feb99d34ed97a14ea211398d54388c95fa2e6b033b8780d6d",
+        "external_sealed_r9_sha256": "2054fcb67af6c80b55b613f558a0faef39748f3c756f4a169f223a5e193aba6c",
         "seeds_per_split": args.seeds,
         "queries_per_seed": args.queries_per_seed,
         "methods": list(METHODS),
         "regimes": list(REGIMES),
-        "total_episodes": sum(v["episodes"] for v in archive_meta.values()),
+        "total_episodes": total_episodes,
         "max_steps": args.max_steps,
         "token_budget": args.budget,
         "budget_sweep_tokens": list(BUDGET_SWEEP_TOKENS),
@@ -557,40 +607,7 @@ def main() -> None:
     }
     (args.results_dir / "auditor_benchmark.json").write_text(json.dumps(auditor_out, indent=2), encoding="utf-8")
 
-    print(f"\n=== V0.9.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===")
-    print(f"  Git SHA: {git_meta['git_sha']} (dirty={git_meta['git_dirty']}) | Prereg SHA-256: {frozen_th.prereg_sha256}")
-    print(f"  Total primary RAG episodes: {manifest['total_episodes']} (dev + heldout + heldout2, + 3 matched-budget sweeps)")
-    for sp_name in ("dev", "heldout", "heldout2"):
-        print(f"\n================ {sp_name.upper()} SPLIT (B={args.budget}, 5-Regime Macro) ================")
-        ov = split_summaries[sp_name]["overall_by_method"]
-        for m in METHODS:
-            c = ov[m]
-            sel_s = "  None" if c["selective_error_auroc"] is None else f"{c['selective_error_auroc']:6.3f}"
-            print(
-                f"  {m:28s} | cal={100*c['calibrated_acc']['mean']:5.1f}% "
-                f"| wrongAll={c['n_wrong_answered']:3d} (ans={c['n_wrong_answerable']:3d}) "
-                f"| tok={c['total_tokens_read']['mean']:5.1f} "
-                f"| aurc_eu={c['aurc_eu']:.3f} "
-                f"| selAUROC={sel_s}"
-            )
-
-    print("\n================ HELDOUT MATCHED-BUDGET SWEEP (Calibrated Acc % / Mean Tokens) ================")
-    hdr = f"  {'method':28s}" + "".join(f"{'B=' + str(b):>15s}" for b in BUDGET_SWEEP_TOKENS)
-    print(hdr)
-    for m in METHODS:
-        row = f"  {m:28s}"
-        for b in BUDGET_SWEEP_TOKENS:
-            cell = budget_sweep[str(b)][m]
-            row += f"{100*cell['calibrated_acc_mean']:7.1f}%/{cell['mean_tokens']:<5.0f} "
-        print(row)
-
-    print("\n================ TRAJECTORY-MATCHED EU vs TOTAL ENTROPY H ABLATION (HELDOUT) ================")
-    for m, ab in eu_vs_h.items():
-        print(
-            f"  {m:28s} | H={100*ab['heldout_acc_h']:5.1f}% | EU={100*ab['heldout_acc_eu']:5.1f}% "
-            f"| EU-H={100*ab['heldout_diff_eu_minus_h']:+5.2f} pp [{100*ab['diff_ci_low']:+.2f},{100*ab['diff_ci_high']:+.2f}] "
-            f"| H_overabst={ab['eu_right_h_over_abstains']:2d} H_wrong={ab['eu_right_h_answers_wrong']:2d} H_right={ab['h_right_eu_wrong']:2d}"
-        )
+    print("\n" + log_text, end="")
 
 
 if __name__ == "__main__":

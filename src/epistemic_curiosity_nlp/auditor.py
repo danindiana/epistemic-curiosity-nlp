@@ -951,10 +951,59 @@ def _extract_non_date_measurements(text: str, allow_bare_years: bool = False) ->
     return found
 
 
+_AUDITOR_QUALIFIER_CANON: dict[str, str] = {
+    "avg": "average",
+    "mean": "average",
+    "max": "maximum",
+    "min": "minimum",
+}
+_AUDITOR_PRE_QUAL_WORDS = (
+    "idle|standby|sleep|peak|burst|tail|median|p50|p90|p95|p99|"
+    "maximum|max|minimum|min|average|avg|mean|typical|nominal|sustained|"
+    "read|write|sequential|random|cold|warm|hot|active|passive|dynamic|static"
+)
+_AUDITOR_POST_QUAL_RE = re.compile(
+    r"\b(?:when|while|at|in|under|during|for)\s+(?:the\s+)?"
+    r"(idle|standby|sleep|peak|burst|tail|cold|warm|hot|active|passive|sustained|read|write|sequential|random)"
+    r"(?:\s+(?:mode|state|load|operation|traffic|workloads?))?\b",
+    re.IGNORECASE,
+)
+
+
+def _qualify_metric_predicate(clause: str, pred: str) -> str:
+    """Attach any physical or statistical sub-mode qualifier in any position to ``pred`` (C10/J9)."""
+    if pred not in _DEV_METRIC_UNIT_MAP or pred == "year":
+        return pred
+    pre_m = re.search(
+        rf"\b({_AUDITOR_PRE_QUAL_WORDS})\s+{re.escape(pred)}\b",
+        clause,
+        re.IGNORECASE,
+    )
+    if pre_m is not None:
+        q_w = pre_m.group(1).lower()
+        return f"{_AUDITOR_QUALIFIER_CANON.get(q_w, q_w)}_{pred}"
+    post_m = _AUDITOR_POST_QUAL_RE.search(clause)
+    if post_m is not None:
+        q_w = post_m.group(1).lower()
+        return f"{_AUDITOR_QUALIFIER_CANON.get(q_w, q_w)}_{pred}"
+    return pred
+
+
 def _extract_entities_clean(text: str) -> list[str]:
-    """Extract system entities while filtering code/standard/quarter/percentile tokens (A3/A10)."""
+    """Extract system entities while filtering code/standard/quarter/percentile/ticket tokens (A3/A10/C7)."""
     entities = [
-        e for e in dict.fromkeys(_CAMEL_OR_NUM_ENT_RE.findall(text)) if not _is_code_or_non_entity(e)
+        e
+        for e in dict.fromkeys(_CAMEL_OR_NUM_ENT_RE.findall(text))
+        if not _is_code_or_non_entity(e)
+        and not re.fullmatch(r"FY\d{2,4}", e)
+        and not (
+            re.fullmatch(r"[A-Z]{1,5}\d{1,6}", e)
+            and re.search(
+                rf"\b(?:ticket|order|case|issue|invoice|request|pr|bug|ref|reference|rack|room|hall|bay|bench|bed|building|firmware|version|revision|lot|batch|serial)\s+#?{re.escape(e)}\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
     ]
     if not entities:
         for tm in _TITLE_PHRASE_ENT_RE.finditer(text):
@@ -1074,13 +1123,8 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
             ):
                 return None
             pred = attrs[0]
-            # Round-8 B10: Preserve physical sub-mode qualifiers (e.g. 'idle power' -> 'idle_power')
-            qm = re.search(
-                rf"\b(idle|standby|sleep|peak|burst|tail|median|p50|p95|p99)\s+{re.escape(pred)}\b",
-                stripped,
-                re.IGNORECASE,
-            )
-            eff_pred = f"{qm.group(1).lower()}_{pred}" if qm is not None else pred
+            # Round-8 B10 / Round-9 C10: Preserve physical & statistical sub-mode qualifiers in any position
+            eff_pred = _qualify_metric_predicate(stripped, pred)
             # Z7: Handle "12 ± 3 ms" -> central value "12 ms" (never "3 ms")
             tol_m = _TOLERANCE_RE.search(stripped)
             if tol_m is not None:
@@ -1094,7 +1138,10 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
             allowed_units = dev_unit_map.get(pred)
             if pred != "year":
                 cleaned_meas_clause = re.sub(
-                    r"\(\s*(?:was|formerly|previously)\b[^)]*\)", " ", stripped, flags=re.IGNORECASE
+                    r"\(\s*(?:was|formerly|previously)\b[^()]{0,80}\)",
+                    " ",
+                    stripped,
+                    flags=re.IGNORECASE,
                 )
                 unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(cleaned_meas_clause))
                 chosen = _select_best_measure_match(
@@ -1132,10 +1179,12 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
         between = stripped[i1 + len(e1) : i2].strip()
         if not between:
             return None
-        # Round-8 B6: Ignore calendar month 'May' and comma-delimited asides before checking non-dep guards!
+        # Round-8 B6 / Round-9 C7: Strip comma-delimited AND parenthetical asides before checking non-dep guards!
         if _NON_DEP_MODAL_OR_PAST_RE.search(_MONTH_MAY_RE.sub("", stripped)):
             return None
         between_no_aside = re.sub(r"^,\s*[^,]+,\s*", " ", between).strip()
+        between_no_aside = re.sub(r"\([^()]{0,120}\)", " ", between_no_aside).strip()
+        between_no_aside = re.sub(r"\s+", " ", between_no_aside)
         # Allow explicit technical coupling verbs with 'with' (e.g. 'integrates with', 'connects with')
         if _NON_DEP_PREP_END_RE.search(between_no_aside) and not re.search(
             r"\b(?:integrat|connect|link|interfac|communicat|coupl|interoperat|bind|bound)[a-z]*\s+(?:[a-z]+\s+){0,2}?with\s*$",
@@ -1145,13 +1194,51 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
             return None
         if _NON_DEP_VERB_RE.search(between_no_aside):
             return None
-        # Round-8 B6: Reject copular predicate-nominal/comparative 'to'/'of' ("is an alternative to",
-        # "is the successor to", "is similar to", "was preferred to", "lost to")
-        if re.search(
-            r"\b(?:(?:is|was|are|were)\s+(?:an?\s+|the\s+)?(?!connected|linked|attached|mounted|bound|tied|wired|coupled|moved|migrated|ported|assigned|routed|mapped|delegated|allocated|dedicated|hosted|backed|built|powered|embedded|deployed|installed|used|integrated)[a-z]+|lost|compares?)\s+(?:to|of)\s*$",
+        # Round-9 C7 (P4): Reject copular/comparative 'to'/'of' regardless of intervening adjectives
+        # ("is a cheaper alternative to", "is the direct successor to", "is very similar to",
+        #  "came second to", "is superior in most respects to") unless a coupling verb or component noun is present.
+        _cop_m = re.search(
+            r"\b(?:is|was|are|were|came|comes|ranks?|ranked|seems|looks)\b(.*)\b(?:to|of)\s*$",
+            between_no_aside,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if (
+            _cop_m is not None
+            and not re.search(
+                r"\b(?:connected|linked|attached|mounted|bound|tied|wired|coupled|moved|migrated|ported|assigned|routed|mapped|delegated|allocated|dedicated|hosted|integrated)\b",
+                _cop_m.group(1),
+                re.IGNORECASE,
+            )
+            and not re.search(
+                r"\b(?:component|module|part|unit|board|chip|engine|core|backend|backbone|substrate|subsystem|heart|centre|center|basis)\s+(?:to|of)\s*$",
+                between_no_aside,
+                re.IGNORECASE,
+            )
+        ):
+            return None
+        # Round-9 C7 (P4): Passive 'in'/'inside'/'within' only creates a link for physical/architectural containment
+        # (so "X is mentioned in R training slides" is NEVER treated as a dependency link!).
+        _pin_m = re.search(
+            r"\b(?:is|was|are|were|been)\s+(?:[a-z]+\s+)?([a-z]+(?:ed|en|t))\s+(?:in|inside|within)\s*$",
             between_no_aside,
             re.IGNORECASE,
-        ):
+        )
+        if _pin_m is not None and _pin_m.group(1).lower() not in {
+            "mounted",
+            "installed",
+            "embedded",
+            "fitted",
+            "housed",
+            "built",
+            "deployed",
+            "used",
+            "integrated",
+            "seated",
+            "slotted",
+            "located",
+        }:
+            return None
+        if re.search(r"\b(?:lost|compares?)\s+(?:to|of)\s*$", between_no_aside, re.IGNORECASE):
             return None
         # Reject pure noun-phrase coordination or empty-verb administrative pair listings
         if re.fullmatch(
@@ -1208,8 +1295,16 @@ def _preprocess_document_segments(text: str) -> list[str]:
             prose_buf.clear()
         in_list_item = False
 
+    in_fence = False
     for raw_line in lines:
         s = raw_line.strip()
+        # Round-9 C9/J8: Skip Markdown fenced code blocks so '# comment' inside code never becomes a heading!
+        if s.startswith(("```", "~~~")):
+            _flush_prose()
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         if not s:
             _flush_prose()
             continue
@@ -1298,6 +1393,13 @@ def _value_clause_is_negated(clause: str) -> bool:
             cand_tail = sub[sub_before.end() :].strip()
             if _MEASURE_WITH_UNIT_RE.search(cand_tail) or _KNOWN_ATTR_RE.search(cand_tail):
                 sub = cand_tail
+
+    # Round-9 C7/J4 (P3): Also split coordinated clauses joined by 'and', 'but', 'yet', 'so',
+    # or non-restrictive ', which' / ', who' so unrelated negation never cancels the measurement!
+    for part in re.split(r",?\s+\b(?:and|but|yet|so)\b\s+|,\s*(?:which|who)\b", sub, flags=re.IGNORECASE):
+        if _MEASURE_WITH_UNIT_RE.search(part):
+            sub = part
+            break
 
     return bool(_NEGATION_RE.search(sub)) and not bool(_NON_LINK_NEG_GUARD_RE.search(sub))
 
@@ -1401,6 +1503,10 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
     # -------------------------------------------------------------------------
     # Pass 1: Structural & syntax-agnostic claim extraction with neutral status
     # -------------------------------------------------------------------------
+    # Round-9 C9/J8 (P6): Track entity-bearing heading stack by Markdown level so
+    # '# Lab' -> '## VexaCore34' -> '### Results' binds to VexaCore34, and
+    # '# VexaCore34' -> '## Bench results for week nine' keeps VexaCore34!
+    named_heading_stack: dict[int, str] = {}
     for seg_idx, raw_seg in enumerate(raw_segments):
         seg = raw_seg.strip()
         if not seg:
@@ -1409,16 +1515,24 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         heading_match = _MD_HEADING_RE.match(seg)
         if heading_match:
             hashes, h_text = heading_match.group(1), heading_match.group(2).strip()
+            level = len(hashes)
             h_ents = _extract_entities_clean(h_text)
-            if len(hashes) == 1:
+            for lvl in [k for k in named_heading_stack if k >= level]:
+                del named_heading_stack[lvl]
+            parent_ent = named_heading_stack[max(named_heading_stack)] if named_heading_stack else None
+            if h_ents:
+                named_heading_stack[level] = h_ents[0]
+                current_subject = h_ents[0]
+                if level == 1:
+                    root_subject = h_ents[0]
+            elif parent_ent is not None:
+                current_subject = parent_ent
+            elif level == 1:
                 current_subject = _extract_title_subject(h_text)
                 root_subject = current_subject
-            elif h_ents:
-                current_subject = h_ents[0]
             else:
                 h_low = re.sub(r"[^a-z\s]+", "", h_text.lower()).strip()
                 if h_low in _GENERIC_SECTION_HEADINGS or len(h_low.split()) <= 2:
-                    # Round-7 A11: Preserve parent system heading under generic subheadings like '## Performance'
                     current_subject = root_subject
                 else:
                     current_subject = _extract_title_subject(h_text)
@@ -1580,8 +1694,10 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         if bullet_match:
             pred_raw = bullet_match.group(1).strip()
             val_raw = _clean_value_surface(bullet_match.group(2))
-            # Round-8 B12: Strip parenthetical historical notes '(was 90 ms)' and extract clean scalar reading
-            val_clean_b = re.sub(r"\(\s*(?:was|formerly|previously)\b[^)]*\)", " ", val_raw, flags=re.IGNORECASE).strip()
+            # Round-8 B12 / Round-9 C11 (J10): Bounded non-nested regex avoids quadratic backtracking
+            val_clean_b = re.sub(
+                r"\(\s*(?:was|formerly|previously)\b[^()]{0,80}\)", " ", val_raw, flags=re.IGNORECASE
+            ).strip()
             if val_clean_b:
                 val_raw = val_clean_b
             if pred_raw and val_raw and not _is_non_reading_clause(val_raw):
@@ -1732,7 +1848,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     val_surface = trans_val
                 elif pred_norm in _DEV_METRIC_UNIT_MAP and pred_norm != "year":
                     cleaned_vs = re.sub(
-                        r"\(\s*(?:was|formerly|previously)\b[^)]*\)",
+                        r"\(\s*(?:was|formerly|previously)\b[^()]{0,80}\)",
                         " ",
                         val_surface,
                         flags=re.IGNORECASE,
@@ -1795,12 +1911,13 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     matched_structured = True
                     break
 
+            eff_pred_norm = _qualify_metric_predicate(main_clause, pred_norm)
             matched_structured = True
             _add_claim(
                 seg_idx,
                 seg,
                 subj_surface,
-                pred_norm,
+                eff_pred_norm,
                 val_surface,
                 polarity,
                 is_body_reinforced=_is_body_reinforced(subj_surface, val_surface),
@@ -1911,31 +2028,94 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
 
         status_neg_or_cond = bool(_STATUS_NEG_OR_COND_RE.search(_MONTH_MAY_RE.sub("", seg)))
 
-        # 2. Self-deprecation / retraction / external supersession of THIS page/reading (Round-8 B1)
+        # 2. Self-deprecation / retraction / correction / external supersession of THIS page/reading (B1 / C6)
         if not status_neg_or_cond:
+            # Round-9 C6/J3: Handle standalone "RETRACTED." / "WITHDRAWN." and "This reading was wrong/invalid."
+            if re.fullmatch(r"(?:retracted|withdrawn|revoked|invalidated)\.?!?", seg, re.IGNORECASE) or re.search(
+                rf"\b(?:this|that|the\s+(?:above|present|current))\s+{_DEPRECATION_OBJECT_NOUNS}\s+"
+                r"(?:was|is|were|has\s+been)\s+(?:later\s+)?(?:found\s+to\s+be\s+)?(?:wrong|incorrect|invalid|erroneous|inaccurate)\b",
+                seg,
+                re.IGNORECASE,
+            ):
+                targets = _matching_claim_idxs(
+                    seg, seg_idx, allow_preceding_demo=True, only_prior_or_same=True
+                )
+                dep_idxs.update(targets)
+                continue
+
+            # Round-9 C6/J3: Handle "This reading was later corrected to 15 ms." -> deprecate old & add corrected claim!
+            corr_m = re.search(
+                rf"\b(?:this|that|the)\s+(?:(?:above|present|current)\s+)?{_DEPRECATION_OBJECT_NOUNS}\s+"
+                r"(?:was|is|has\s+been)\s+(?:later\s+|subsequently\s+)?(?:corrected|revised|amended|updated)\s+to\s+(.+)",
+                seg,
+                re.IGNORECASE,
+            )
+            if corr_m is not None:
+                corr_tail = corr_m.group(1)
+                corr_ms = list(_MEASURE_WITH_UNIT_RE.finditer(corr_tail))
+                if corr_ms:
+                    new_val_surf = _format_measure_match(corr_ms[0])
+                    old_targets = _matching_claim_idxs(
+                        seg[: corr_m.start()], seg_idx, allow_preceding_demo=True, only_prior_or_same=True
+                    )
+                    if old_targets:
+                        dep_idxs.update(old_targets)
+                        ref_c = extracted[old_targets[-1]][1]
+                        new_idx = len(extracted)
+                        _add_claim(
+                            seg_idx,
+                            seg,
+                            ref_c.subject,
+                            ref_c.predicate,
+                            new_val_surf,
+                            1.0,
+                        )
+                        if len(extracted) > new_idx:
+                            auth_idxs.add(new_idx)
+                            sup_idxs.add(new_idx)
+                        continue
+
             is_demo_dep = bool(_SELF_DEPRECATED_DEMO_RE.search(seg))
             is_active_retract = bool(_SELF_RETRACT_ACTIVE_RE.search(seg))
             is_ext_supersedes_this = bool(_SUPERSEDES_THIS_RE.search(seg))
             dep_m = _PASSIVE_SUPERSEDED_ANY_RE.search(seg)
             dep_subj = seg[: dep_m.start()].strip() if dep_m is not None else ""
             dep_tail = seg[dep_m.end() :].strip() if dep_m is not None else ""
+            # Round-9 C6/J3 (P2): Strip trailing auxiliary ('has'/'have'/'had') and verify that dep_subj
+            # contains NO extra distinguishing adjectives or unrelated metric words (e.g. 'original',
+            # '2023', 'temperature') unless it explicitly cites a numeric measurement!
+            dep_subj_clean = re.sub(r"\s+(?:has|have|had)$", "", dep_subj, flags=re.IGNORECASE).strip()
+            _rest = re.sub(
+                r"\b(?:the|this|that|our|for|of|on|from)\b|'s\b",
+                " ",
+                dep_subj_clean,
+                flags=re.IGNORECASE,
+            )
+            for _e in _extract_entities_clean(dep_subj_clean):
+                _rest = _rest.replace(_e, " ")
+            _mets = {m.lower() for m in _KNOWN_ATTR_RE.findall(dep_subj_clean)}
+            _rest = re.sub(
+                rf"{_KNOWN_ATTR_RE.pattern}|\b{_DEPRECATION_OBJECT_NOUNS}\b",
+                " ",
+                _rest,
+                flags=re.IGNORECASE,
+            )
+            dep_has_meas = bool(_extract_non_date_measurements(dep_subj_clean, allow_bare_years=False))
             is_explicit_passive_dep = (
                 dep_m is not None
+                and (dep_has_meas or not re.search(r"\w", _rest))
                 and (
-                    bool(re.search(rf"\b{_DEPRECATION_OBJECT_NOUNS}\s*$", dep_subj, re.IGNORECASE))
-                    or bool(_extract_non_date_measurements(dep_subj, allow_bare_years=False))
+                    bool(re.search(rf"\b{_DEPRECATION_OBJECT_NOUNS}\s*$", dep_subj_clean, re.IGNORECASE))
+                    or dep_has_meas
                 )
                 and not bool(
                     re.search(
-                        r"\b(?:earlier|previous|prior|older|old|former|all\s+other)\b",
-                        dep_subj,
+                        r"\b(?:earlier|previous|prior|older|old|former|original|all\s+other)\b",
+                        dep_subj_clean,
                         re.IGNORECASE,
                     )
                 )
-                and (
-                    bool(_extract_entities_clean(dep_subj))
-                    or bool(_extract_non_date_measurements(dep_subj, allow_bare_years=False))
-                )
+                and (bool(_extract_entities_clean(dep_subj_clean)) or dep_has_meas)
             )
 
             if is_demo_dep or is_active_retract or is_ext_supersedes_this:
@@ -1945,12 +2125,12 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 dep_idxs.update(targets)
                 continue
             if is_explicit_passive_dep:
-                # Attach ONLY to prior/same-segment claims matching dep_subj!
-                # Also handle "The 90 ms reading was superseded by the 12 ms reading": if dep_tail
-                # names a replacement value present in THIS doc, mark that replacement superseding!
+                # Attach ONLY to prior/same-segment claims matching dep_subj_clean (and metric if named)!
                 targets = _matching_claim_idxs(
-                    dep_subj, seg_idx, allow_preceding_demo=False, only_prior_or_same=True
+                    dep_subj_clean, seg_idx, allow_preceding_demo=False, only_prior_or_same=True
                 )
+                if _mets:
+                    targets = [t for t in targets if extracted[t][1].predicate in _mets]
                 own_in_seg = set(_claims_in_seg(seg_idx))
                 if own_in_seg and len(targets) == len(own_in_seg):
                     targets = []
@@ -2863,9 +3043,23 @@ def _chunk_text_words(text: str, chunk_words: int) -> list[str]:
 
     def _update_heading(block: str) -> None:
         nonlocal active_heading
+        in_f = False
         for ln in block.splitlines():
-            if _MD_HEADING_RE.match(ln.strip()):
-                active_heading = ln.strip()
+            s_ln = ln.strip()
+            if s_ln.startswith(("```", "~~~")):
+                in_f = not in_f
+                continue
+            if in_f:
+                continue
+            m = _MD_HEADING_RE.match(s_ln)
+            if m:
+                lvl = len(m.group(1))
+                keep = [
+                    h
+                    for h in active_heading.splitlines()
+                    if (len(h) - len(h.lstrip("#"))) < lvl
+                ]
+                active_heading = "\n".join([*keep, s_ln])
 
     def _flush_buf() -> None:
         nonlocal buf, buf_words
@@ -2885,14 +3079,27 @@ def _chunk_text_words(text: str, chunk_words: int) -> list[str]:
                 cur_heading = active_heading
                 line_buf: list[str] = []
                 line_wc = 0
+                in_line_fence = False
                 for ln in lines:
-                    if _MD_HEADING_RE.match(ln.strip()):
-                        cur_heading = ln.strip()
-                        active_heading = cur_heading
+                    s_ln = ln.strip()
+                    if s_ln.startswith(("```", "~~~")):
+                        in_line_fence = not in_line_fence
+                    elif not in_line_fence:
+                        m_h = _MD_HEADING_RE.match(s_ln)
+                        if m_h:
+                            lvl = len(m_h.group(1))
+                            keep = [
+                                h
+                                for h in cur_heading.splitlines()
+                                if (len(h) - len(h.lstrip("#"))) < lvl
+                            ]
+                            cur_heading = "\n".join([*keep, s_ln])
+                            active_heading = cur_heading
                     lw = len(ln.split())
                     if line_buf and line_wc + lw > chunk_words:
                         chunks.append("\n".join(line_buf))
-                        line_buf = [cur_heading] if (cur_heading and not _MD_HEADING_RE.match(ln.strip())) else []
+                        is_hdr_now = (not in_line_fence) and bool(_MD_HEADING_RE.match(s_ln))
+                        line_buf = [cur_heading] if (cur_heading and not is_hdr_now) else []
                         line_wc = len(cur_heading.split()) if line_buf else 0
                     if lw > chunk_words:
                         if line_buf:

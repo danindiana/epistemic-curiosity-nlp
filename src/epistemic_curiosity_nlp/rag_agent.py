@@ -351,6 +351,7 @@ class _ParsedQuestion:
     asks_linked_component: bool = False
     prefer_deepest_hop: bool = False
     requested_hops: int = 0
+    parse_depth_uncertain: bool = False
 
 
 @dataclass
@@ -447,10 +448,49 @@ _SUBMODE_QUALIFIERS: frozenset[str] = frozenset(
         "tail",
         "median",
         "p50",
+        "p90",
         "p95",
         "p99",
+        "maximum",
+        "max",
+        "minimum",
+        "min",
+        "average",
+        "avg",
+        "mean",
+        "typical",
+        "nominal",
+        "sustained",
+        "read",
+        "write",
+        "sequential",
+        "random",
+        "cold",
+        "warm",
+        "hot",
+        "active",
+        "passive",
+        "dynamic",
+        "static",
     }
 )
+_QUALIFIER_CANON: dict[str, str] = {
+    "avg": "average",
+    "mean": "average",
+    "max": "maximum",
+    "min": "minimum",
+}
+_POST_QUALIFIER_Q_RE = re.compile(
+    r"\b(?:when|while|at|in|under|during|for)\s+(?:the\s+)?"
+    r"(idle|standby|sleep|peak|burst|tail|cold|warm|hot|active|passive|sustained|read|write|sequential|random)"
+    r"(?:\s+(?:mode|state|load|operation|traffic|workloads?))?\b",
+    re.IGNORECASE,
+)
+
+
+def _canon_qualifier(q: str) -> str:
+    ql = q.strip().lower()
+    return _QUALIFIER_CANON.get(ql, ql)
 _NON_LINK_ING_WORDS: frozenset[str] = frozenset(
     {
         "comparing",
@@ -485,14 +525,14 @@ def _pred_matches(claim_pred: str, target_pred: str | None) -> bool:
         return True
     if target_pred == _UNKNOWN_PRED_TOKEN:
         return False
-    cp = _norm_pred(claim_pred)
-    tp = _norm_pred(target_pred)
+    cp_parts = [_canon_qualifier(p) for p in _norm_pred(claim_pred).split("_")]
+    tp_parts = [_canon_qualifier(p) for p in _norm_pred(target_pred).split("_")]
+    cp = "_".join(cp_parts)
+    tp = "_".join(tp_parts)
     if cp == tp:
         return True
-    # Round-8 B10: Physical sub-mode qualifiers (idle_power, peak_power, p99_latency, etc.)
-    # require exact predicate equality so 'idle_power' never answers plain 'power' and vice versa.
-    cp_parts = cp.split("_")
-    tp_parts = tp.split("_")
+    # Round-8 B10 / Round-9 C10: Any sub-mode/statistical qualifier (idle, peak, maximum,
+    # minimum, average, sleep, read, write, p95, p99, etc.) requires exact predicate equality!
     if any(p in _SUBMODE_QUALIFIERS for p in cp_parts) or any(
         p in _SUBMODE_QUALIFIERS for p in tp_parts
     ):
@@ -640,11 +680,31 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
     # Strip trailing non-structural operating-condition modifiers ("under load", "in production")
     q_low = _TRAILING_CONDITION_RE.sub("", q_low)
 
+    # Round-9 C5/J7 (P7): Strip non-structural trailing adjuncts after the root entity
+    # ("... used by R as printed in the manual?", "... used by R installed in the north hall?",
+    #  "... used by R inside the lab?") so words after R never add spurious hops.
+    _post_r = re.search(
+        rf"^(.*?(?:ed|en|t|by|to|on|of|ing|behind|beneath|under|inside)\s+(?:the\s+)?{r_esc})\s+"
+        r"(?!is\b|was\b)(?:as|inside|within|in|at|on|under|with|during|from|[a-z]+(?:ed|en))\b",
+        q_low,
+    )
+    if _post_r is not None:
+        q_low = _post_r.group(1) + "?"
+
     pred_words = set(_KNOWN_PREDICATES) | {"release", "launch", "deployment", "published"}
     if target_pred and target_pred != _UNKNOWN_PRED_TOKEN:
         pred_words.update(target_pred.lower().split("_"))
 
     steps = 0
+
+    # Round-9 C5/J7: Two-part question asking for a linked component and then its metric
+    # ("Which subsystem does R use, and what is its latency?")
+    if re.search(
+        rf"\b(?:which|what)\s+[a-z][a-z\s-]{{1,28}}?\s+(?:does|did)\s+{r_esc}\s+"
+        r"(?!(?:have|report|record|measure|log|show|list|support)\b)[a-z]{2,}\b",
+        q_low,
+    ) and re.search(r"\b(?:its|that\s+[a-z]+(?:'s)?)\b", q_low):
+        steps += 1
 
     # 1. Possessive chain rooted at R: "R's <non-metric noun>" (and nested "R's X's Y")
     poss_m = re.search(rf"\b{r_esc}'s\s+([a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*)?)", q_low)
@@ -830,11 +890,25 @@ def _parse_question(question: str) -> _ParsedQuestion:
             if nxt_w in _COMPOUND_METRIC_HEADS:
                 metric_candidates.append((pm.start(), _UNKNOWN_PRED_TOKEN))
                 continue
-            # Physical sub-mode qualifier ("idle power" -> "idle_power", "p99 latency" -> "p99_latency")
+            # Physical/statistical sub-mode qualifier ("idle power" -> "idle_power",
+            # "maximum latency" -> "maximum_latency", "average latency" -> "average_latency").
+            # In multi-entity comparisons ("Which has minimum latency: A or B?"), "min"/"max"
+            # denotes the comparison direction rather than a sub-mode qualifier!
             prev_w_m = re.search(r"([a-z0-9_-]+)$", before_head.rstrip())
             if prev_w_m is not None and prev_w_m.group(1) in _SUBMODE_QUALIFIERS:
-                metric_candidates.append((pm.start(), f"{prev_w_m.group(1)}_{pred}"))
+                q_word = _canon_qualifier(prev_w_m.group(1))
+                if is_cmp_q and q_word in {"minimum", "maximum"}:
+                    metric_candidates.append((pm.start(), pred))
+                else:
+                    metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
                 continue
+            # Also check post-nominal qualifier in 1-entity question ("power when idle", "power in sleep mode")
+            if not is_cmp_q:
+                post_qm = _POST_QUALIFIER_Q_RE.search(after_tail[:48])
+                if post_qm is not None:
+                    q_word = _canon_qualifier(post_qm.group(1))
+                    metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
+                    continue
             metric_candidates.append((pm.start(), pred))
 
     target_pred: str | None = None
@@ -886,13 +960,40 @@ def _parse_question(question: str) -> _ParsedQuestion:
         re.search(r"\b(?:latest|most\s+recent|newest|current|currently|updated|now)\b", q_low)
     )
 
+    parse_depth_uncertain = False
     if comparison_mode is None and entities and entities[0] != _NO_ENTITY_TOKEN:
         requested_hops = _count_structural_hops(q_norm, entities[0], target_pred)
+        if requested_hops == 0:
+            r_esc_d = re.escape(entities[0].lower())
+            # Explicitly direct questions ask for a metric directly attached to R with no
+            # intervening component noun phrase (must stay strictly depth 0 -> q_direct=100%!).
+            is_explicit_direct = bool(
+                re.search(
+                    rf"\b[a-z0-9_-]+\s+(?:of|for)\s+(?:the\s+)?{r_esc_d}\s*[?.!]?$",
+                    q_low,
+                )
+                or re.search(
+                    rf"\b{r_esc_d}'s\s+(?:[a-z0-9_-]+\s+)?(?:{'|'.join(_KNOWN_PREDICATES)})\b",
+                    q_low,
+                )
+                or re.search(
+                    rf"^(?:is|are|was|were|does|do|did)\s+{r_esc_d}\b",
+                    q_low,
+                )
+                or (
+                    len(q_low.split()) <= 7
+                    and not re.search(rf"\b{r_esc_d}\b.*\b(?:its|that|which|on|by|from)\b", q_low)
+                )
+            )
+            if not is_explicit_direct:
+                parse_depth_uncertain = True
     else:
         requested_hops = 0
 
-    asks_linked_component = (comparison_mode is None) and (requested_hops >= 1)
-    prefer_deepest_hop = asks_linked_component and (requested_hops >= 2)
+    asks_linked_component = (comparison_mode is None) and (
+        requested_hops >= 1 or parse_depth_uncertain
+    )
+    prefer_deepest_hop = (comparison_mode is None) and (requested_hops >= 2)
     return _ParsedQuestion(
         question_entities=tuple(entities),
         target_predicate=target_pred,
@@ -902,6 +1003,7 @@ def _parse_question(question: str) -> _ParsedQuestion:
         asks_linked_component=asks_linked_component,
         prefer_deepest_hop=prefer_deepest_hop,
         requested_hops=requested_hops,
+        parse_depth_uncertain=parse_depth_uncertain,
     )
 
 
@@ -979,33 +1081,48 @@ def _cluster_duplicate_docs(
     doc_texts: dict[str, str] | None,
     jaccard_threshold: float = 0.70,
 ) -> list[list[str]]:
-    """Order-independent anchor-representative containment clustering of copies (Round-7 A9 / Round-8 B11).
+    """Order-independent source-counting deduplication (Round-7 A9 / Round-9 C1, J10).
 
     MUST ONLY be called on documents asserting the SAME normalized claim or SAME link edge.
-    Properties:
-      - Ordered canonically by shortest date-stripped shingle count first (then date/text),
-        so the original shortest report becomes the fixed cluster anchor ``cl[0]``, 100%
-        invariant to ``doc_id`` renaming/shuffling.
-      - Comparing strictly against ``cl[0]`` prevents transitive chaining across drifted docs.
-      - Clusters wrapped forwards AND re-dated wrapped forwards against the same anchor
-        (date-stripped containment >= 0.85) so two differently-wrapped forwards count as 1 source.
-      - Never merges two independently dated reports whose date-stripped containment is < 0.85
-        (even when an undated copy of one of them is present).
+    Explicit short-page policy (C1):
+      - Exact normalized text duplicates are grouped in O(N) first.
+      - Substantive originals (>= 20 date-stripped 3-shingles) deduplicate same-date wrapped
+        forwards via anchor containment (>= 0.85 against the cluster's shortest anchor), so
+        multiple differently-wrapped forwards of a real report count as 1 source.
+      - Very short pages (< 20 date-stripped 3-shingles, e.g. a one-line note repeating a claim)
+        NEVER act as a forwarding anchor for independent reports; they only merge via strict
+        complete-link matching (all cluster members pairwise duplicate). This guarantees adding
+        a short supporting note can NEVER collapse independent reports or flip a majority!
+      - Differently-dated reports never merge unless date-stripped 3-shingle Jaccard >= 0.90.
+      - Shingle-bucket prefiltering keeps 4,000-page inputs sub-second.
     """
     unique_ids = sorted(set(doc_ids))
     n = len(unique_ids)
     if not doc_texts or n <= 1:
         return [[d] for d in unique_ids]
 
+    # Fast O(N) exact-text pre-grouping (J10 performance on large corpora)
+    exact_groups: dict[str, list[str]] = defaultdict(list)
+    norm_by_id: dict[str, str] = {}
+    for did in unique_ids:
+        raw = doc_texts.get(did) or ""
+        n_txt = " ".join(raw.split())
+        norm_by_id[did] = n_txt
+        exact_groups[n_txt].append(did)
+
+    if len(exact_groups) == 1:
+        return [unique_ids]
+
+    rep_ids = [grp[0] for grp in exact_groups.values()]
     norm_map: dict[str, str] = {}
     sh_map: dict[str, frozenset[tuple[str, str, str]]] = {}
     sh_nodate_map: dict[str, frozenset[tuple[str, str, str]]] = {}
     cw_map: dict[str, frozenset[str]] = {}
     dt_map: dict[str, str | None] = {}
 
-    for did in unique_ids:
+    for did in rep_ids:
         raw = doc_texts.get(did) or ""
-        norm_map[did] = " ".join(raw.split())
+        norm_map[did] = norm_by_id[did]
         sh_map[did] = _doc_shingles(raw) if raw else frozenset()
         stripped_d = _strip_date_mentions(raw) if raw else ""
         sh_nodate_map[did] = _doc_shingles(stripped_d) if stripped_d else frozenset()
@@ -1013,9 +1130,9 @@ def _cluster_duplicate_docs(
         iso_dt, _, _ = _extract_doc_date_detailed(raw) if raw else (None, None, 3)
         dt_map[did] = iso_dt
 
-    # Sort shortest date-stripped document first so the original report is the anchor cl[0]
+    # Canonical content order (shortest date-stripped shingles first, then date, then text)
     ordered = sorted(
-        unique_ids,
+        rep_ids,
         key=lambda d: (
             len(sh_nodate_map[d]),
             0 if dt_map[d] is not None else 1,
@@ -1025,37 +1142,31 @@ def _cluster_duplicate_docs(
         ),
     )
 
-    def _is_date_stripped_copy(a: str, b: str) -> bool:
+    def _pair_dup(a: str, b: str) -> bool:
         na, nb = norm_map[a], norm_map[b]
         if not na or not nb:
             return False
         if na == nb:
             return True
+        da, db = dt_map[a], dt_map[b]
         sna, snb = sh_nodate_map[a], sh_nodate_map[b]
-        if sna and snb:
-            min_sz = min(len(sna), len(snb))
-            if min_sz >= 6 and (len(sna & snb) / min_sz) >= 0.85:
+        if sna and snb and min(len(sna), len(snb)) >= 6:
+            s_inter = len(sna & snb)
+            s_union = len(sna | snb)
+            if s_union > 0 and (s_inter / s_union) >= 0.90:
                 return True
-        return False
-
-    def _matches_anchor(cand: str, anchor: str, cluster_dates: set[str]) -> bool:
-        if _is_date_stripped_copy(cand, anchor):
-            return True
-        dc = dt_map[cand]
-        # Never merge differently-dated docs unless they are date-stripped copies (>= 0.85 containment)
-        if dc is not None and cluster_dates and any(d != dc for d in cluster_dates):
+        if da is not None and db is not None and da != db:
             return False
-        # Same-dated or undated forward/copy against anchor
-        sa, sb = sh_map[cand], sh_map[anchor]
+        sa, sb = sh_map[a], sh_map[b]
         if sa and sb:
             inter = len(sa & sb)
             union = len(sa | sb)
             min_sz = min(len(sa), len(sb))
             if (union > 0 and (inter / union) >= jaccard_threshold) or (
                 min_sz >= 6 and (inter / min_sz) >= 0.78
-            ) or (min_sz >= 10 and (inter / min_sz) >= 0.68):
+            ):
                 return True
-        wa, wb = cw_map[cand], cw_map[anchor]
+        wa, wb = cw_map[a], cw_map[b]
         if wa and wb and min(len(wa), len(wb)) >= 8:
             w_inter = len(wa & wb)
             w_union = len(wa | wb)
@@ -1063,22 +1174,59 @@ def _cluster_duplicate_docs(
                 return True
         return False
 
-    clusters: list[list[str]] = []
-    cluster_date_sets: list[set[str]] = []
-    for did in ordered:
-        placed = False
-        for cl, c_dates in zip(clusters, cluster_date_sets, strict=True):
-            if _matches_anchor(did, cl[0], c_dates):
-                cl.append(did)
-                if dt_map[did] is not None:
-                    c_dates.add(dt_map[did])  # type: ignore[arg-type]
-                placed = True
-                break
-        if not placed:
-            clusters.append([did])
-            cluster_date_sets.append({dt_map[did]} if dt_map[did] is not None else set())
+    def _forward_of(cand: str, anchor: str) -> bool:
+        x, y = sh_nodate_map[cand], sh_nodate_map[anchor]
+        if len(y) < 20:
+            return False
+        if dt_map[cand] != dt_map[anchor]:
+            return False
+        return (len(x & y) / len(y)) >= 0.85
 
-    return [sorted(cl) for cl in clusters]
+    clusters: list[list[str]] = []
+    # Inverted index on rare/first shingles for fast candidate lookup when len(ordered) > 64
+    use_buckets = len(ordered) > 64
+    shingle_to_cidx: dict[tuple[str, str, str], list[int]] = defaultdict(list)
+    word_to_cidx: dict[str, list[int]] = defaultdict(list)
+
+    for did in ordered:
+        if use_buckets:
+            cand_cidxs: set[int] = set()
+            for sh in sh_nodate_map[did]:
+                if sh in shingle_to_cidx:
+                    cand_cidxs.update(shingle_to_cidx[sh])
+            if not cand_cidxs:
+                for w in cw_map[did]:
+                    if w in word_to_cidx:
+                        cand_cidxs.update(word_to_cidx[w])
+            check_order = sorted(cand_cidxs)
+        else:
+            check_order = list(range(len(clusters)))
+
+        placed_idx = -1
+        for ci in check_order:
+            cl = clusters[ci]
+            if _forward_of(did, cl[0]) or all(_pair_dup(did, m) for m in cl):
+                cl.append(did)
+                placed_idx = ci
+                break
+        if placed_idx < 0:
+            placed_idx = len(clusters)
+            clusters.append([did])
+            if use_buckets:
+                # Index up to 16 canonical shingles & 8 content words of the new cluster anchor
+                for sh in sorted(sh_nodate_map[did])[:16]:
+                    shingle_to_cidx[sh].append(placed_idx)
+                for w in sorted(cw_map[did])[:8]:
+                    word_to_cidx[w].append(placed_idx)
+
+    # Expand exact-text groups back to full doc_id lists
+    expanded: list[list[str]] = []
+    for cl in clusters:
+        members: list[str] = []
+        for rep in cl:
+            members.extend(exact_groups[norm_map[rep]])
+        expanded.append(sorted(members))
+    return expanded
 
 
 def _dedup_independent_doc_ids(
@@ -1224,7 +1372,7 @@ def _compute_belief_state(
     question_root_keys = {_norm_key(e) for e in parsed_q.question_entities}
     max_bfs_depth = (
         max(2, parsed_q.requested_hops)
-        if parsed_q.comparison_mode is not None
+        if (parsed_q.comparison_mode is not None or parsed_q.parse_depth_uncertain)
         else parsed_q.requested_hops
     )
 
@@ -1291,8 +1439,9 @@ def _compute_belief_state(
     conflict_doc_ids_set: set[str] = set()
     resolved_winners_by_subj: dict[str, tuple[str, str]] = {}
 
-    # Z8/A2/B2: Scope conflict checks strictly to candidate nodes at the exact requested hop depth!
-    if parsed_q.comparison_mode is None:
+    # Z8/A2/B2/C5: Scope conflict checks to candidate nodes at exact requested hop depth
+    # (or all reachable nodes when parse depth is uncertain on unseen question syntax).
+    if parsed_q.comparison_mode is None and not parsed_q.parse_depth_uncertain:
         candidate_subj_keys = {
             sub_k
             for root in parsed_q.question_entities
@@ -1317,10 +1466,19 @@ def _compute_belief_state(
         win_vk: str | None = None
 
         if w_resolved and w_res_doc is not None:
-            for c in grp:
-                if c.doc_id == w_res_doc and c.polarity > 0.0:
-                    win_vk = _normalize_value(c.value)
-                    break
+            same_doc_pos = [c for c in grp if c.doc_id == w_res_doc and c.polarity > 0.0]
+            if same_doc_pos:
+                best_same = max(
+                    same_doc_pos,
+                    key=lambda c: (
+                        0 if c.is_deprecated else 1,
+                        1 if c.is_authoritative else 0,
+                        1 if c.is_superseding else 0,
+                        0 if c.is_provisional else 1,
+                        c.confidence,
+                    ),
+                )
+                win_vk = _normalize_value(best_same.value)
         else:
             rec_vk, rec_doc = _recency_resolution_for_claims(
                 grp, auditor, prefer_latest=parsed_q.asks_latest
@@ -1531,19 +1689,54 @@ def _compute_belief_state(
         alpha_map[_KEY_OTHER] = 0.25
 
         chain_claims: list[tuple[ClaimTriple, int, int]] = []  # (claim, depth, edge_support)
+        used_uncertain_link_fallback = False
         if all_reachable_keys:
             for root in parsed_q.question_entities:
                 if root == _NO_ENTITY_TOKEN:
                     continue
                 supp_map = root_edge_support.get(root, {})
-                for sub_key, depth in reachable_per_root.get(root, {}).items():
-                    # Round-7 A2 / Round-8 B2: Exact structural hop-depth matching (0, 1, 2, 3, ...)!
-                    if depth != parsed_q.requested_hops:
-                        continue
-                    e_supp = supp_map.get(sub_key, 1)
-                    for c in target_claims_by_subj.get(sub_key, ()):
-                        if c.polarity > 0.0:
-                            chain_claims.append((c, depth, e_supp))
+                if parsed_q.parse_depth_uncertain:
+                    # Round-9 C5: Uncertain-depth question fallback — prefer root depth 0 if present,
+                    # otherwise check linked components (depth >= 1) and answer ONLY if one unambiguous
+                    # linked component carries the metric (raising uncertainty slightly).
+                    d0_claims = [
+                        (c, 0, 1)
+                        for sub_key, depth in reachable_per_root.get(root, {}).items()
+                        if depth == 0
+                        for c in target_claims_by_subj.get(sub_key, ())
+                        if c.polarity > 0.0
+                    ]
+                    if d0_claims:
+                        chain_claims.extend(d0_claims)
+                    else:
+                        linked_cands = [
+                            (c, depth, supp_map.get(sub_key, 1))
+                            for sub_key, depth in reachable_per_root.get(root, {}).items()
+                            if depth >= 1
+                            for c in target_claims_by_subj.get(sub_key, ())
+                            if c.polarity > 0.0
+                        ]
+                        if linked_cands and not has_tied_link_conflict:
+                            corr_linked = [
+                                item
+                                for item in linked_cands
+                                if _norm_key(item[0].subject) not in under_corroborated_bridges
+                            ]
+                            if corr_linked:
+                                linked_cands = corr_linked
+                        linked_subjs = {_norm_key(c.subject) for c, _, _ in linked_cands}
+                        if len(linked_subjs) == 1:
+                            chain_claims.extend(linked_cands)
+                            used_uncertain_link_fallback = True
+                else:
+                    for sub_key, depth in reachable_per_root.get(root, {}).items():
+                        # Round-7 A2 / Round-8 B2: Exact structural hop-depth matching (0, 1, 2, 3, ...)!
+                        if depth != parsed_q.requested_hops:
+                            continue
+                        e_supp = supp_map.get(sub_key, 1)
+                        for c in target_claims_by_subj.get(sub_key, ()):
+                            if c.polarity > 0.0:
+                                chain_claims.append((c, depth, e_supp))
 
         # Round-7 A4/F5: When a corroborated majority branch (not in under_corroborated_bridges)
         # has a valid value, drop defeated under-corroborated decoy claims so they NEVER add a
@@ -1720,6 +1913,12 @@ def _compute_belief_state(
                 max_m = max(val_masses.values()) if val_masses else 1.0
                 for vk in list(val_masses.keys()):
                     val_masses[vk] = 0.25 * (val_masses[vk] / max(max_m, 1e-6))
+
+            if used_uncertain_link_fallback:
+                # Round-9 C5: Discount evidence mass (lowering Dirichlet strength S) so BOTH
+                # epistemic uncertainty EU and total entropy H strictly increase on uncertain parses!
+                for vk in list(val_masses.keys()):
+                    val_masses[vk] *= 0.65
 
             for vk, mass in val_masses.items():
                 surf = val_surface[vk]

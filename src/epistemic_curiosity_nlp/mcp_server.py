@@ -227,7 +227,19 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             max_steps=max_steps,
             token_budget=budget,
         )
-        return asdict(res)
+        out = asdict(res)
+        # Round-9 C11/J10: User queries have no known gold answer; omit ground-truth eval fields!
+        for gt_key in (
+            "calibrated_correct",
+            "exact_match",
+            "token_f1",
+            "candidate_matches_gold",
+            "wrong_answered",
+            "is_unanswerable",
+            "required_doc_recall",
+        ):
+            out.pop(gt_key, None)
+        return out
 
     if name == "ecnlp_benchmark_summary":
         raw_p = arguments.get("results_path", "results/aggregated_summary.json")
