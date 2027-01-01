@@ -1,6 +1,6 @@
 {
-  "protocol_version": "v0.11.0",
-  "created_utc": "2027-01-01T20:07:30.436457+00:00",
+  "protocol_version": "v0.12.0",
+  "created_utc": "2027-01-01T21:10:27.371816+00:00",
   "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
   "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
   "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",

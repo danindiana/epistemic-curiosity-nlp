@@ -3656,3 +3656,108 @@ def test_r10_d6_d8_d10_clause_negation_links_verifier_markdown(tmp_path: pathlib
         assert any(c.subject == "VexaCore34" and c.value == "12 ms" for c in cl_p), cl_p
 
 
+def test_r11_adversarial_sweep_dedup_qparse_qualifiers_and_safety() -> None:
+    """Round-11 internal 6-surface adversarial sweep regressions (v0.12.0):
+    1. K7 shared-form reports with asymmetric filled-in remark lengths stay separate while
+       11-word re-dated wrapped forwards & email `> `-quoted forwards collapse to 1 source.
+    2. Temporal year comparisons (newer/earlier/older release year) resolve cleanly.
+    3. Direct 0-hop questions with base t-verbs ('post'/'hit'/'get'/'exhibit') or trailing
+       locative hardware adjuncts ('on rack 2', 'in cabinet 7', 'on server 9') NEVER leak
+       a linked component's reading.
+    4. Two-part questions using 'it' ('Which component does R depend on, and what latency did it post?')
+       resolve depth-1 cleanly.
+    5. Decimal & hyphenated qualifiers ('p99.9', '99th-percentile', 'cold-start', 'tail',
+       'under full load', 'at idle', 'in burst mode') round-trip end-to-end and abstain on plain queries.
+    """
+    from epistemic_curiosity_nlp.rag_agent import (
+        _cluster_duplicate_docs,
+        compute_belief_uncertainty_for_claims,
+    )
+
+    q_chain = "What is the latency of the subsystem used by KestrelNet12?"
+
+    # 1a. Shared boilerplate form with DIFFERENT remark lengths across different dates stays 2 sources
+    form_body = (
+        "Standard hardware inventory verification sheet across production zones while infrastructure "
+        "teams inspect cabling diagrams, rack labeling, airflow balance, firmware versions, and "
+        "preventive service logs during quarterly compliance checks."
+    )
+    fm_asym_docs = [
+        Document("fm1", "R", f"Dated 2024-02-10. Alice checked bay north. KestrelNet12 uses VexaCore34. {form_body}", 44),
+        Document(
+            "fm2",
+            "R",
+            f"Dated 2024-08-19. Senior engineer Bob thoroughly signed off bay south wing. KestrelNet12 uses VexaCore34. {form_body}",
+            50,
+        ),
+        Document("fm_f", "R", f"Dated 2024-04-03. Draft sheet claimed prototype rack. KestrelNet12 uses QuorvaChip77. {form_body}", 46),
+        Document("v1", "R", "VexaCore34 reported latency of 12 ms.", 6),
+        Document("v2", "R", "QuorvaChip77 reported latency of 90 ms.", 6),
+    ]
+    assert compute_belief_uncertainty_for_claims(q_chain, fm_asym_docs).best_candidate == "12 ms"
+
+    # 1b. 11-word re-dated wrapped forwards & email `> `-quoted forwards collapse to 1 source
+    short_med_f = "Dated 2024-03-01. Lab report confirms KestrelNet12 uses QuorvaChip77 in rack four."
+    cl_sm = _cluster_duplicate_docs(
+        ["f0", "f1", "f2"],
+        {
+            "f0": short_med_f,
+            "f1": f"Forwarded on 2025-01-12 by team: {short_med_f} Mirror archive copy.",
+            "f2": f"Relayed on 2025-02-18 by ops:\n> {short_med_f}\nInternal digest.",
+        },
+    )
+    assert len(cl_sm) == 1, cl_sm
+
+    # 2. Temporal release-year comparisons
+    docs_yr = [
+        Document("y1", "R", "VexaCore34 reported release year of 2021.", 6),
+        Document("y2", "R", "NovaChip55 reported release year of 2024.", 6),
+    ]
+    assert compute_belief_uncertainty_for_claims("Which system has a newer release year, VexaCore34 or NovaChip55?", docs_yr).best_candidate == "NovaChip55"
+    assert compute_belief_uncertainty_for_claims("Which system has an earlier release year, VexaCore34 or NovaChip55?", docs_yr).best_candidate == "VexaCore34"
+    assert compute_belief_uncertainty_for_claims("Which system has an older release year, VexaCore34 or NovaChip55?", docs_yr).best_candidate == "VexaCore34"
+
+    # 3. Direct 0-hop t-verb & trailing locative adjunct traps NEVER leak linked component value
+    docs_d0 = [
+        Document("l1", "R", "KestrelNet12 uses VexaCore34.", 5),
+        Document("v1", "R", "VexaCore34 reported latency of 12 ms.", 6),
+    ]
+    for q_d0 in (
+        "What is the latency recorded for KestrelNet12 on rack 2?",
+        "What latency figure did KestrelNet12 post in the lab sheet?",
+        "What latency did KestrelNet12 hit in the soak test?",
+        "What latency did KestrelNet12 get on bench 4?",
+        "What latency did KestrelNet12 exhibit in production?",
+        "What is the latency of KestrelNet12 on server 9?",
+    ):
+        assert compute_belief_uncertainty_for_claims(q_d0, docs_d0).best_candidate is None, q_d0
+
+    # 4. Two-part question with pronoun 'it'
+    docs_2p = [
+        Document("p1", "R", "KestrelNet12 relies on SubMod21.", 5),
+        Document("p2", "R", "SubMod21 reported latency of 44 ms.", 6),
+    ]
+    assert (
+        compute_belief_uncertainty_for_claims(
+            "Which component does KestrelNet12 depend on, and what latency did it post?", docs_2p
+        ).best_candidate
+        == "44 ms"
+    )
+
+    # 5. Decimal, hyphenated, and post-state qualifier round-trips + plain-query abstention
+    for doc_txt, q_match, q_plain, exp in (
+        ("VexaCore34 posted p99.9 latency of 12 ms.", "What is the p99.9 latency of VexaCore34?", "What is the latency of VexaCore34?", "12 ms"),
+        ("VexaCore34 reported 99th-percentile latency of 18 ms.", "What is the 99th-percentile latency of VexaCore34?", "What is the latency of VexaCore34?", "18 ms"),
+        ("VexaCore34 reported 99th-percentile latency of 18 ms.", "What is the 99th percentile latency of VexaCore34?", "What is the latency of VexaCore34?", "18 ms"),
+        ("VexaCore34 reported cold-start latency of 45 ms.", "What is the cold-start latency of VexaCore34?", "What is the latency of VexaCore34?", "45 ms"),
+        ("VexaCore34 reported tail latency of 33 ms.", "What is the tail latency of VexaCore34?", "What is the latency of VexaCore34?", "33 ms"),
+        ("VexaCore34 reported latency of 22 ms under full load.", "What is the latency of VexaCore34 under full load?", "What is the latency of VexaCore34?", "22 ms"),
+        ("VexaCore34 drew power of 5 W at idle.", "What is the power of VexaCore34 at idle?", "What is the power of VexaCore34?", "5 W"),
+        ("VexaCore34 reported latency of 14 ms in burst mode.", "What is the latency of VexaCore34 in burst mode?", "What is the latency of VexaCore34?", "14 ms"),
+    ):
+        d_q = [Document("dq", "R", doc_txt, 10)]
+        assert compute_belief_uncertainty_for_claims(q_match, d_q).best_candidate == exp, q_match
+        assert compute_belief_uncertainty_for_claims(q_plain, d_q).best_candidate is None, doc_txt
+
+
+

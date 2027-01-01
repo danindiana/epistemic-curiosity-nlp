@@ -874,13 +874,13 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
 
     steps = 0
 
-    # Round-9 C5/J7: Two-part question asking for a linked component and then its metric
-    # ("Which subsystem does R use, and what is its latency?")
+    # Round-9 C5/J7 / Round-11 sweep: Two-part question asking for a linked component and then its metric
+    # ("Which subsystem does R use, and what is its latency?" / "... and what latency did it post?")
     if re.search(
         rf"\b(?:which|what)\s+[a-z][a-z\s-]{{1,28}}?\s+(?:does|did)\s+{r_esc}\s+"
         r"(?!(?:have|report|record|measure|log|show|list|support)\b)[a-z]{2,}\b",
         q_low,
-    ) and re.search(r"\b(?:its|that\s+[a-z]+(?:'s)?)\b", q_low):
+    ) and re.search(r"\b(?:its|it|that\s+[a-z]+(?:'s)?)\b", q_low):
         steps += 1
 
     # 1. Possessive chain rooted at R: "R's <non-metric noun>" (and nested "R's X's Y")
@@ -946,9 +946,10 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
         if srel_m.group(1) not in _NON_LINK_REL_VERBS:
             steps += 1
 
-    # 3. Past-participial passive link phrases: "<V-ed/en/t> (by|to|on|onto|atop|in|into|with) (the|a|an|<R>)"
-    #    Exclude reporting/measurement/appearance participles ("reported", "measured", "appeared", etc.)
-    #    AND skip any verb immediately preceded by a metric/reading noun ("what latency appeared in the sheet").
+    # 3. Past-participial passive link phrases: "<V-ed/en/built/kept/set/held> (by|to|on|onto|atop|in|into|with) (the|a|an|<R>)"
+    #    Use explicit irregular participles instead of unrestricted `[a-z]+t` so base verbs ending in 't'
+    #    ('post', 'hit', 'get', 'exhibit', 'output') NEVER masquerade as passive participles!
+    #    Exclude reporting/measurement/appearance participles AND skip any verb preceded by a metric noun or {root}.
     _metric_or_reading_prev = pred_words | {
         "reading",
         "readings",
@@ -973,11 +974,11 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
         r"found\b|obtained\b|collected\b|tested\b|evaluated\b|benchmarked\b|"
         r"appeared\b|printed\b|posted\b|written\b|cited\b|entered\b|captured\b|displayed\b|"
         r"presented\b|documented\b|achieved\b|attained\b|reached\b|saved\b|sent\b|submitted\b)"
-        rf"([a-z]{{2,}}(?:ed|en|t))\s+(?:by|to|on|onto|atop|in|into|with)\s+(?:the\s+|a\s+|an\s+|{r_esc}\b)",
+        rf"([a-z]{{2,}}(?:ed|en)|built|kept|set|held)\s+(?:by|to|on|onto|atop|in|into|with)\s+(?:the\s+|a\s+|an\s+|{r_esc}\b)",
         q_low,
     ):
-        before_verb = re.findall(r"[a-z]+", q_low[: pm_link.start()])
-        if before_verb and before_verb[-1] in _metric_or_reading_prev:
+        before_verb = re.findall(r"[a-z0-9]+", q_low[: pm_link.start()])
+        if before_verb and (before_verb[-1] in _metric_or_reading_prev or before_verb[-1] == r_low):
             continue
         steps += 1
 
@@ -1134,12 +1135,12 @@ def _parse_question(question: str) -> _ParsedQuestion:
             # modifiers ('p999', 'worst-case', '95th percentile', 'steady-state')!
             before_no_sp = before_head.rstrip()
             if before_no_sp and not before_no_sp.endswith((",", ":", ";", "?", "!", ".", "'s")):
-                # Check two-word percentile qualifier ("95th percentile latency")
-                pct_m = re.search(r"\b(\d+(?:st|nd|rd|th))\s+percentile$", before_no_sp)
+                # Check two-word or hyphenated percentile qualifier ("95th percentile" / "99th-percentile")
+                pct_m = re.search(r"\b(\d+(?:st|nd|rd|th))[\s-]+percentile$", before_no_sp)
                 if pct_m is not None:
                     metric_candidates.append((pm.start(), f"{pct_m.group(1)}_percentile_{pred}"))
                     continue
-                prev_w_m = re.search(r"([a-z0-9][a-z0-9_-]*)$", before_no_sp)
+                prev_w_m = re.search(r"([a-z0-9][a-z0-9_.-]*)$", before_no_sp)
                 if prev_w_m is not None:
                     raw_prev = prev_w_m.group(1)
                     if raw_prev in _SUBMODE_QUALIFIERS:
@@ -1150,9 +1151,9 @@ def _parse_question(question: str) -> _ParsedQuestion:
                         else:
                             metric_candidates.append((pm.start(), f"{q_word}_{pred}"))
                         continue
-                    # Unknown modifier before metric (e.g. 'p999', 'worst-case', 'steady-state', 'loaded')
+                    # Unknown modifier before metric (e.g. 'p99.9', 'p999', 'worst-case', 'steady-state', 'loaded')
                     if raw_prev not in _PLAIN_PRE_METRIC_WORDS and raw_prev not in ent_lows:
-                        q_norm_mod = re.sub(r"-+", "_", raw_prev)
+                        q_norm_mod = re.sub(r"[.-]+", "_", raw_prev)
                         metric_candidates.append((pm.start(), f"{q_norm_mod}_{pred}"))
                         continue
             # Post-nominal qualifier in 1-entity question ("power when idle", "power in sleep mode",
@@ -1208,9 +1209,14 @@ def _parse_question(question: str) -> _ParsedQuestion:
                 q_low,
             )
         ) or (not has_other_cmp_dir and bool(re.search(r"\b(?:maximum|max)\b", q_low)))
-        if has_min_word:
+        if has_min_word or (
+            base_tp == "year" and re.search(r"\b(?:older|oldest|earlier|earliest)\b", q_low)
+        ):
             comparison_mode = "min"
-        elif has_max_word:
+        elif has_max_word or (
+            base_tp == "year"
+            and re.search(r"\b(?:newer|newest|later|latest|more\s+recent|most\s+recent)\b", q_low)
+        ):
             comparison_mode = "max"
         elif has_fast:
             comparison_mode = "max" if base_tp in {"throughput", "bandwidth"} else "min"
@@ -1226,18 +1232,27 @@ def _parse_question(question: str) -> _ParsedQuestion:
         re.search(r"\b(?:latest|most\s+recent|newest|current|currently|updated|now)\b", q_low)
     )
 
-    # Round-10 D2: Opt-IN uncertain-depth fallback ONLY when:
+    # Round-10 D2 / Sweep: Opt-IN uncertain-depth fallback ONLY when:
     #   (1) Exactly 1 system is named (NEVER on >= 2-system questions / unrecognized comparisons!),
     #   (2) Structural hop count is 0, AND
-    #   (3) The question explicitly references a component/linked part (so direct 0-hop questions
-    #       like "What latency did KestrelNet12 record in the March trial?" NEVER trigger fallback!).
+    #   (3) The question explicitly references a component/linked part (ignoring trailing locative
+    #       adjuncts after {root} like "on rack 2", "in bay 3", "on bench 4" so direct 0-hop questions
+    #       NEVER trigger fallback!).
     parse_depth_uncertain = False
     if comparison_mode is None and len(entities) == 1 and entities[0] != _NO_ENTITY_TOKEN:
         requested_hops = _count_structural_hops(q_norm, entities[0], target_pred)
         if requested_hops == 0:
-            q_words = set(re.findall(r"[a-z]+", q_low))
-            has_comp_noun = bool(q_words & _COMPONENT_FALLBACK_NOUNS)
             r_esc_d = re.escape(entities[0].lower())
+            # Strip trailing locative prepositional phrases after {root} ("for R on rack 2", "for R in bay 3")
+            # and numbered location labels ("rack 2", "node 1", "bench 4") before checking component nouns.
+            q_for_comp = re.sub(
+                rf"(\b{r_esc_d}\b)\s+(?:on|in|at|inside|within|during|under|across)\s+(?:the\s+)?[a-z0-9\s-]+$",
+                r"\1",
+                q_low.rstrip("?.! "),
+            )
+            q_for_comp = re.sub(r"\b[a-z]+\s+\d+\b", " ", q_for_comp)
+            q_words = set(re.findall(r"[a-z]+", q_for_comp))
+            has_comp_noun = bool(q_words & _COMPONENT_FALLBACK_NOUNS)
             has_free_rel_link = bool(
                 re.search(
                     rf"\b(?:(?:of|for|on|in|from|behind|beneath|under)\s+what|whatever|the\s+one|the\s+thing|that\s+which)\s+(?:[a-z]+\s+){{0,2}}{r_esc_d}\b",
@@ -1442,22 +1457,26 @@ def _cluster_duplicate_docs(
         return False
 
     def _forward_of(cand: str, anchor: str) -> bool:
-        # Round-10 D1/D7 (K1 & K7):
-        # - Short 1-line notes (< 10 date-stripped shingles) NEVER become forwarding anchors (C1).
-        # - Wrapped forwards of substantive originals (>= 10 shingles) merge by date-stripped
-        #   containment >= 0.85 whether same-date, undated, OR re-dated (K1)!
-        # - When both documents carry DIFFERENT explicit dates, require genuine wrapping asymmetry
-        #   (cand strictly longer by >= 3 shingles from added header/footer, OR >= 0.98 containment)
-        #   so two independent equal-length form reports on different dates stay separate (K7)!
+        # Round-10 D1/D7 + Adversarial Sweep (K1 & K7):
+        # - Short 1-line notes (< 7 date-stripped shingles) NEVER become forwarding anchors (C1).
+        # - Wrapped forwards of substantive originals (>= 7 shingles) merge by date-stripped
+        #   containment >= 0.85 when same-date or undated (K1).
+        # - When BOTH documents carry DIFFERENT explicit dates, require TRUE VERBATIM WRAPPING:
+        #   either cand is strictly longer (>= +2 shingles) AND preserves >= 92% of anchor's
+        #   shingles with <= 3 missing shingles (preventing two independent shared-form reports
+        #   whose filled-in remarks have different lengths from collapsing!), OR >= 98% containment!
         x, y = sh_nodate_map[cand], sh_nodate_map[anchor]
-        if len(y) < 10:
+        if len(y) < 7:
             return False
-        containment = len(x & y) / len(y)
+        missing = len(y - x)
+        containment = (len(y) - missing) / len(y)
         if containment < 0.85:
             return False
         da, db = dt_map[cand], dt_map[anchor]
         if da is not None and db is not None and da != db:
-            return (len(x) >= len(y) + 3) or (containment >= 0.98)
+            return ((len(x) >= len(y) + 2) and containment >= 0.92 and missing <= 3) or (
+                containment >= 0.98
+            )
         return True
 
     clusters: list[list[str]] = []

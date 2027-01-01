@@ -1004,11 +1004,11 @@ def _qualify_metric_predicate(clause: str, pred: str) -> str:
     # 1. Pre-nominal qualifier directly preceding the metric (no intervening punctuation)
     before_strip = before_pred.rstrip()
     if before_strip and not before_strip.endswith((",", ":", ";", ".", "!", "?")):
-        pct_m = re.search(r"\b(\d+(?:st|nd|rd|th))\s+percentile$", before_strip, re.IGNORECASE)
+        pct_m = re.search(r"\b(\d+(?:st|nd|rd|th))[\s-]+percentile$", before_strip, re.IGNORECASE)
         if pct_m is not None:
             return f"{pct_m.group(1).lower()}_percentile_{pred}"
         pre_m = re.search(
-            rf"\b({_AUDITOR_PRE_QUAL_WORDS}|p\d{{2,4}}|worst-case|best-case|steady-state)$",
+            rf"\b({_AUDITOR_PRE_QUAL_WORDS}|p\d{{2,4}}(?:\.\d+)?|worst-case|best-case|steady-state|cold-start|tail)$",
             before_strip,
             re.IGNORECASE,
         )
@@ -1018,7 +1018,7 @@ def _qualify_metric_predicate(clause: str, pred: str) -> str:
             if q_w in {"read", "write"} and _READ_WRITE_AGENT_RE.search(before_strip[: pre_m.start()]):
                 pass
             else:
-                q_norm = re.sub(r"-+", "_", _AUDITOR_QUALIFIER_CANON.get(q_w, q_w))
+                q_norm = re.sub(r"[.-]+", "_", _AUDITOR_QUALIFIER_CANON.get(q_w, q_w))
                 return f"{q_norm}_{pred}"
 
     # 2. Post-measurement bare state qualifier strictly AFTER the metric
