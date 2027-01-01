@@ -1,8 +1,13 @@
 {
+  "protocol_version": "v0.3.0",
+  "started_utc": "2027-01-01T01:28:18.869281+00:00",
+  "finished_utc": "2027-01-01T01:30:13.370523+00:00",
   "git": {
-    "git_sha": "3e267ca711a23536fd7d07d5454f5dc03969d4fb",
+    "git_sha": "d0bd7b1ac342b77af482f3d532bd2c86c21609ff",
     "git_dirty": false
   },
+  "preregistration_file": "preregistration.json",
+  "preregistration_sha256": "dbe225bcb4c61dd596e3966d17ba153b9e1d4703be67b07f02d55ab9ede2738a",
   "seeds_per_split": 30,
   "queries_per_seed": 4,
   "methods": [
@@ -29,23 +34,29 @@
   "total_episodes": 14400,
   "max_steps": 5,
   "token_budget": 1200,
-  "elapsed_s": 152.29,
+  "budget_sweep_tokens": [
+    200,
+    300,
+    450,
+    1200
+  ],
+  "elapsed_s": 112.59,
   "splits": {
     "dev": {
       "archive_file": "runs_dev.jsonl.gz",
-      "archive_bytes": 186446,
-      "sha256_gz": "de1d22c74d8ae822f76c64672e71cd6016ed4423dfa1b72a7be049f65f85a9bf",
+      "archive_bytes": 247542,
+      "sha256_gz": "5bc1bb4077508b02eefb128512332945f572692e4dac13bc0a12a6cc95bba6b3",
       "episodes": 7200,
       "seed_offset": 0,
-      "elapsed_s": 72.18
+      "elapsed_s": 11.49
     },
     "heldout": {
       "archive_file": "runs_heldout.jsonl.gz",
-      "archive_bytes": 185743,
-      "sha256_gz": "60c840dff50d8ad4cff4f5ed6822242bc587cdec695f1b51f773292393bbefa6",
+      "archive_bytes": 245367,
+      "sha256_gz": "1e0d3001513b998425ab7cf4717196e9a8d9e747349cc1a4fce2ab3fe6142f2b",
       "episodes": 7200,
       "seed_offset": 1000,
-      "elapsed_s": 71.53
+      "elapsed_s": 10.63
     }
   }
 }
