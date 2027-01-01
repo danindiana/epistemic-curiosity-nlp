@@ -261,9 +261,9 @@ VALUE_FORM_REGEXES_HELDOUT2: tuple[str, ...] = (
 TEMPLATE_FAMILIES_DEV: dict[str, tuple[str, ...]] = {
     "hop1": (
         "{claim} {date_clause} Production topology blueprints trace how {root} routes live workloads through {bridge} clusters across regional racks while engineers monitor dispatch stability, queue backpressure, interconnect health, and service uptime throughout quarterly cycles.",
-        "{claim} {date_clause} Deployment ledgers confirm that {root} binds primary scheduling pipelines onto {bridge} hardware nodes across distributed server bays while specialists inspect packet routing, bus throughput, power rails, and thermal margins across active shifts.",
+        "{claim} {date_clause} Deployment ledgers confirm that primary scheduling pipelines bind onto assigned hardware nodes across distributed server bays while specialists inspect packet routing, bus throughput, power rails, and thermal margins across active shifts.",
         "{claim} {date_clause} Platform architecture sheets document {root} forwarding core execution jobs into {bridge} processing modules across multi-tenant rooms while infrastructure staff track job placement, link utilization, voltage regulation, and fault isolation during normal operation.",
-        "{claim} {date_clause} Systems integration records show {root} coordinating high-priority workload queues across {bridge} controller shelves inside primary halls while operations teams review memory channels, firmware alignment, cooling balance, and cluster availability across standard periods.",
+        "{claim} {date_clause} Systems integration records show high-priority workload queues coordinating across dedicated controller shelves inside primary halls while operations teams review memory channels, firmware alignment, cooling balance, and cluster availability across standard periods.",
     ),
     "hop2": (
         "{claim} {date_clause} Controlled laboratory instrumentation confirmed steady {pred} behavior for {bridge} across repeated regression passes while test engineers logged ambient rack temperatures, supply stability, probe calibration, and signal integrity under continuous reference workloads.",
@@ -325,14 +325,26 @@ TEMPLATE_FAMILIES_DEV: dict[str, tuple[str, ...]] = {
         "Binder summary also noted {rival}.",
         "Prior fixture check recorded {rival}.",
     ),
+    "pair_mention_note": (
+        "Review notes list {e1} beside {e2}.",
+        "Floor register includes {e1} and {e2}.",
+        "Zone log pairs {e1} next to {e2}.",
+        "Shift tally names {e1} with {e2}.",
+    ),
+    "prior_superseded_note": (
+        "The earlier measurements have been superseded.",
+        "Previous bench entries were superseded.",
+        "Old fixture readings have been superseded.",
+        "Earlier lab values were superseded.",
+    ),
 }
 
 TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
     "hop1": (
         "{claim} {date_clause} Infrastructure manifests show {root} dispatching sustained service traffic across {bridge} compute lanes inside regional halls while site custodians observe switch fabric health, storage queues, breaker capacity, and ambient stability during regular operations.",
-        "{claim} {date_clause} Operations dossiers establish that {root} anchors production scheduling jobs onto {bridge} accelerator trays across server corridors while engineering crews track circuit thermals, optical links, memory bandwidth, and failover readiness across active cycles.",
+        "{claim} {date_clause} Operations dossiers establish that production scheduling jobs anchor onto dedicated accelerator trays across server corridors while engineering crews track circuit thermals, optical links, memory bandwidth, and failover readiness across active cycles.",
         "{claim} {date_clause} Design audits record {root} orchestrating primary execution streams through {bridge} processing shelves inside enterprise clusters while platform teams verify firmware revisions, bus arbitration, cooling headroom, and uptime budgets during nominal shifts.",
-        "{claim} {date_clause} Commissioning files specify {root} routing core workload batches over {bridge} controller blades across distributed vaults while technicians monitor enclosure airflow, clock distribution, power telemetry, and chassis diagnostics over quarterly windows.",
+        "{claim} {date_clause} Commissioning files specify core workload batches routing over assigned controller blades across distributed vaults while technicians monitor enclosure airflow, clock distribution, power telemetry, and chassis diagnostics over quarterly windows.",
     ),
     "hop2": (
         "{claim} {date_clause} Repeat chamber sweeps confirmed dependable {pred} behavior for {bridge} under steady cluster load while instrumentation engineers audited reference sensors, rail ripple, fixture repeatability, and thermal balance throughout acceptance sessions.",
@@ -394,6 +406,18 @@ TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
         "Summary ledger also carried {rival}.",
         "Prior bench trace listed {rival}.",
     ),
+    "pair_mention_note": (
+        "Corridor roster pairs {e1} with {e2}.",
+        "Audit docket cites {e1} and {e2}.",
+        "Hall sheet records {e1} beside {e2}.",
+        "Rack ledger notes {e1} alongside {e2}.",
+    ),
+    "prior_superseded_note": (
+        "The prior figures were superseded.",
+        "Older bay snapshots have been superseded.",
+        "Previous test figures were superseded.",
+        "Initial bay values have been superseded.",
+    ),
 }
 
 # ==============================================================================
@@ -404,9 +428,9 @@ TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
 TEMPLATE_FAMILIES_HELDOUT2: dict[str, tuple[str, ...]] = {
     "hop1": (
         "{claim} {date_clause} Site wiring records document {root} channeling service jobs over {bridge} enclosures across metropolitan halls while duty engineers track optical transceivers, fan curves, bus latency, and power headroom during regular shifts.",
-        "{claim} {date_clause} Fleet configuration sheets show {root} scheduling tenant workloads onto {bridge} blades inside cold-aisle rows while reliability technicians verify voltage rails, link saturation, thermal probes, and failover paths over monthly windows.",
+        "{claim} {date_clause} Fleet configuration sheets show tenant workloads scheduling onto designated blades inside cold-aisle rows while reliability technicians verify voltage rails, link saturation, thermal probes, and failover paths over monthly windows.",
         "{claim} {date_clause} Datacenter runbooks state {root} maps runtime tasks onto {bridge} modules across isolated compute pods while facility operators check breaker margins, chassis telemetry, clock drift, and uptime targets throughout operating cycles.",
-        "{claim} {date_clause} Rack provisioning notes confirm {root} dispatches core compute streams through {bridge} backplanes inside regional suites while systems staff monitor airflow balance, memory channels, firmware consistency, and fault logs across quarters.",
+        "{claim} {date_clause} Rack provisioning notes confirm core compute streams dispatching through assigned backplanes inside regional suites while systems staff monitor airflow balance, memory channels, firmware consistency, and fault logs across quarters.",
     ),
     "hop2": (
         "{claim} {date_clause} Calibrated rack trials verified steady {pred} output for {bridge} across sustained reference loads while test staff logged ambient humidity, power ripple, probe seating, and timing repeatability during acceptance windows.",
@@ -467,6 +491,18 @@ TEMPLATE_FAMILIES_HELDOUT2: dict[str, tuple[str, ...]] = {
         "Earlier chamber file gave {rival}.",
         "Index digest also gave {rival}.",
         "Prior rack sweep cited {rival}.",
+    ),
+    "pair_mention_note": (
+        "Bay inventory names {e1} and {e2}.",
+        "Site catalog references {e1} alongside {e2}.",
+        "Vault index mentions {e1} with {e2}.",
+        "Room dossier pairs {e1} beside {e2}.",
+    ),
+    "prior_superseded_note": (
+        "Earlier bench records have been superseded.",
+        "Past chamber estimates were superseded.",
+        "Prior rack logs have been superseded.",
+        "Earlier bay counts were superseded.",
     ),
 }
 
@@ -835,6 +871,11 @@ def generate_benchmark_instance(
                 prior_ref=prior_ref,
                 date_clause=_format_date_clause(rng, dt_res, coarse_mode=res_date_mode),
             )
+            # Round-6 Z10: On ~25% of resolvers, add a passive note referring to PRIOR figures
+            # so any doc-wide passive-deprecation bug collapses accuracy immediately.
+            if bool(rng.integers(0, 4) == 0):
+                ps_notes = families["prior_superseded_note"]
+                res_text = f"{res_text} {ps_notes[int(rng.integers(0, len(ps_notes)))]}"
 
             draft_docs.append(
                 _mk_doc(
@@ -1058,15 +1099,24 @@ def generate_benchmark_instance(
             dt_true_hop2 = _sample_date(rng, 2024, 1, 11)
             dt_false_val = _sample_date(rng, 2024, 1, 11)
 
-            def _mk_bg_precision_doc(tmp_id: str, claim_s: str, meta: dict[str, Any]) -> _DraftDoc:
+            def _mk_bg_precision_doc(
+                tmp_id: str,
+                claim_s: str,
+                meta: dict[str, Any],
+                pair_entities: tuple[str, str] | None = None,
+            ) -> _DraftDoc:
                 bg_t = families["background"][int(rng.integers(0, len(families["background"])))]
                 dt_bg = _sample_date(rng, 2024, 1, 11)
-                return _mk_doc(
-                    tmp_id,
-                    bg_t.format(claim=claim_s, date_clause=_format_date_clause(rng, dt_bg)),
-                    "background",
-                    meta,
-                )
+                txt = bg_t.format(claim=claim_s, date_clause=_format_date_clause(rng, dt_bg))
+                # Round-6 Z10: Independently repeat both entity names in ~50% of negative link docs
+                # so repeated-names is strictly decorrelated from true vs negative links!
+                if pair_entities is not None and bool(rng.integers(0, 2) == 0):
+                    pm_notes = families["pair_mention_note"]
+                    pm = pm_notes[int(rng.integers(0, len(pm_notes)))].format(
+                        e1=pair_entities[0], e2=pair_entities[1]
+                    )
+                    txt = f"{txt} {pm}"
+                return _mk_doc(tmp_id, txt, "background", meta)
 
             if archetype == 0:
                 root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
@@ -1148,12 +1198,19 @@ def generate_benchmark_instance(
                     )
                 )
                 req_list.append(hop2_id)
-                # W1e: Precision negative example (negated link + value doc for non-dependency)
+                # W1e & Z10: Precision negative examples (negated link + optional root own value)
                 if regime == "clean_multihop" and len(val_pair) >= 3:
                     neg_other = _sample_unique_names(rng, 1, _BRIDGE_SUFFIXES, used_names)[0]
                     neg_val, _ = _format_metric(pred, unit, val_pair[2], use_decimal=use_dec, use_thousands=use_th)
                     neg_s = families["negated_link"][int(rng.integers(0, 4))].format(root=root, other=neg_other)
-                    draft_docs.append(_mk_bg_precision_doc(f"q{q_idx}_neglink", neg_s, {"precision_distractor": "negated_link"}))
+                    draft_docs.append(
+                        _mk_bg_precision_doc(
+                            f"q{q_idx}_neglink",
+                            neg_s,
+                            {"precision_distractor": "negated_link"},
+                            pair_entities=(root, neg_other),
+                        )
+                    )
                     draft_docs.append(
                         _mk_bg_precision_doc(
                             f"q{q_idx}_negval",
@@ -1161,6 +1218,15 @@ def generate_benchmark_instance(
                             {"precision_distractor": "negated_link_val"},
                         )
                     )
+                    # Z10: Give root its own distinct reading ~50% of the time (must not override component value)
+                    if bool(rng.integers(0, 2) == 0):
+                        draft_docs.append(
+                            _mk_bg_precision_doc(
+                                f"q{q_idx}_rootown",
+                                _format_value_claim(template_split, int(rng.integers(0, 4)), root, pred, decoy_wrong_val),
+                                {"precision_distractor": "root_own_val"},
+                            )
+                        )
                 question = f"What is the {pred} of the subsystem used by {root}?"
                 q_type: QueryType = "null" if is_link_tie else "inference"
                 req_ids: tuple[str, ...] = tuple(req_list)
@@ -1262,6 +1328,15 @@ def generate_benchmark_instance(
                     )
                 )
                 req_list.extend([hop2_id, hop3_id])
+                # Z10: On ~50% of clean_multihop 3-hop chains, middle component b1 has its own reading
+                if regime == "clean_multihop" and bool(rng.integers(0, 2) == 0):
+                    draft_docs.append(
+                        _mk_bg_precision_doc(
+                            f"q{q_idx}_midown",
+                            _format_value_claim(template_split, int(rng.integers(0, 4)), b1, pred, decoy_wrong_val),
+                            {"precision_distractor": "mid_own_val"},
+                        )
+                    )
                 question = f"What is the {pred} of the underlying hardware component used by {root}?"
                 q_type = "null" if is_link_tie else "inference"
                 req_ids = tuple(req_list)
@@ -1358,6 +1433,7 @@ def generate_benchmark_instance(
                             f"q{q_idx}_shared_link",
                             _format_link_claim(template_split, int(rng.integers(0, 4)), peer_root, bridge),
                             {"precision_distractor": "shared_component_link"},
+                            pair_entities=(peer_root, bridge),
                         )
                     )
                     draft_docs.append(
@@ -1383,6 +1459,16 @@ def generate_benchmark_instance(
                 v1, v2 = _sample_distinct_values(rng, low, high, step, 2)
                 v1_str, _ = _format_metric(pred, unit, v1, use_decimal=use_dec, use_thousands=use_th)
                 v2_str, _ = _format_metric(pred, unit, v2, use_decimal=use_dec, use_thousands=use_th)
+                # Z10: Express one of the two compared values in an equivalent SI unit ~50% of the time
+                _alt_unit_conv = {"ms": ("s", 1e-3), "W": ("kW", 1e-3), "GB": ("TB", 1.0 / 1024.0), "GB/s": ("MB/s", 1024.0)}
+                if unit in _alt_unit_conv and bool(rng.integers(0, 2) == 0):
+                    u_alt, u_mult = _alt_unit_conv[unit]
+                    if bool(rng.integers(0, 2) == 0):
+                        v1_num = (v1 + 0.5) if use_dec else float(v1)
+                        v1_str = f"{v1_num * u_mult:.6g} {u_alt}"
+                    else:
+                        v2_num = (v2 + 0.5) if use_dec else float(v2)
+                        v2_str = f"{v2_num * u_mult:.6g} {u_alt}"
                 ask_lower = bool(rng.integers(0, 2) == 0)
                 gold_val = (a1 if v1 < v2 else a2) if ask_lower else (a1 if v1 > v2 else a2)
                 cmp_word = "lower" if ask_lower else "higher"
@@ -1439,12 +1525,15 @@ def generate_benchmark_instance(
                         ),
                     ]
                 )
-                # W1e: Precision negative example (neutral non-metric co-mention of both compared systems)
+                # W1e & Z10: Precision negative example (neutral non-metric co-mention of both compared systems)
                 if regime == "clean_multihop":
                     cm_s = families["comention"][int(rng.integers(0, 4))].format(e1=a1, e2=a2)
                     draft_docs.append(
                         _mk_bg_precision_doc(
-                            f"q{q_idx}_comention", cm_s, {"precision_distractor": "comparison_comention"}
+                            f"q{q_idx}_comention",
+                            cm_s,
+                            {"precision_distractor": "comparison_comention"},
+                            pair_entities=(a1, a2),
                         )
                     )
                 question = f"Which system has {cmp_word} {pred}: {a1} or {a2}?"
