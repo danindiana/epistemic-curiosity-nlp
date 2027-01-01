@@ -4,6 +4,21 @@ This document tracks every internal and external adversarial scientific audit co
 
 ---
 
+## Internal Adversarial Sweep (Round 11) — 6-Surface Self-Red-Team of `v0.11.0` → Fixed in `v0.12.0`
+
+**Audited commit:** `8cc79cf` (`v0.11.0`). Tested 6 surfaces: (1) source deduplication & corroboration, (2) question parser / comparisons / hop depth / qualifiers, (3) document claim extraction / status / negation / links, (4) Markdown ingestion & Unicode/SI units, (5) MCP fuzzing / security / CLI / verifier log+hash tampering, and (6) Sheaf negation & extreme Fisher–Rao/Dirichlet numerics & 4,000-doc scale. Surfaces 4–6 passed `100%` (0 failures); Surfaces 1–3 surfaced **6 real edge-case bugs**, fixed in pre-registered Commit 2 (`a2bcd1e`, zero amends, `97/97` PyTest, `5/5` SymPy):
+
+| ID | Surface | Finding | `v0.12.0` Fix & Verification |
+| :--- | :---: | :--- | :--- |
+| **SW1** | S1 Dedup | Two independent reports on a shared 45-word boilerplate form with different dates AND different remark lengths (`fm2` 5 words longer than `fm1`) still triggered `len(x) >= len(y) + 3` and collapsed into 1 source (flipping to `90 ms`), while an 11-word (`8`-shingle) re-dated wrapped forward was missed by `len(y) < 10`. | **Fixed (`_forward_of`):** Lowered short-note floor to `len(y) >= 7` and required true verbatim wrapping across different dates (`len(x) >= len(y) + 2`, `containment >= 0.92`, and `<= 3` missing anchor shingles, or `>= 0.98` containment). Preserves `90.3% / 88.8% / 85.5%` and passes both asymmetric-form and 11-word/email-quoted forward tests (`test_r11_adversarial_sweep…`). |
+| **SW2** | S2 Direct 0-Hop | Base English verbs ending in `t` (`post`, `hit`, `get`, `exhibit`, `output`) matched `[a-z]{2,}(?:ed\|en\|t)` in `_count_structural_hops` step 3 (`"What latency figure did KestrelNet12 post in the lab sheet?"` leaked `12 ms`). | **Fixed:** Replaced unrestricted `[a-z]+t` with explicit irregular past participles (`built\|kept\|set\|held`) and skipped verbs immediately preceded by `{root}` (`test_r11_adversarial_sweep…`). |
+| **SW3** | S2 Direct 0-Hop | Trailing locative hardware adjuncts after `{root}` (`"recorded for KestrelNet12 on rack 2"`, `"on server 9"`) triggered `has_comp_noun` -> `parse_depth_uncertain = True` and leaked linked component values. | **Fixed:** Stripped trailing locative prepositional phrases after `{root}` and numbered location labels (`rack 2`, `server 9`) before checking `_COMPONENT_FALLBACK_NOUNS` (`test_r11_adversarial_sweep…`). |
+| **SW4** | S2 Comparisons | Two-entity temporal release-year comparisons (`newer`/`earlier`/`older release year`) abstained (`comparison_mode=None`). | **Fixed:** Mapped `newer/newest/later/more recent` -> `"max"` and `older/oldest/earlier/earliest` -> `"min"` when `target_predicate == "year"` and `len(entities) >= 2` (`test_r11_adversarial_sweep…`). |
+| **SW5** | S2 Multi-Hop | Two-part component questions using pronoun `"it"` (`"Which component does KestrelNet12 depend on, and what latency did it post?"`) returned `requested_hops=0`. | **Fixed:** Included pronoun `it` alongside `its`/`that <noun>` in the 2-part question detector (`test_r11_adversarial_sweep…`). |
+| **SW6** | S3 Qualifiers | Decimal & hyphenated qualifiers (`p99.9 latency`, `99th-percentile latency`, `cold-start latency`, `tail latency`) were dropped to plain `latency` on the document side. | **Fixed:** Unified `p\d+(?:\.\d+)?`, `[\s-]+percentile`, `cold-start`, `tail`, and `[.-]+ -> _` normalization across `auditor.py` and `rag_agent.py` (`test_r11_adversarial_sweep…`). |
+
+---
+
 ## Audit Round 10 — External Audit of `v0.10.0` ([`recommendations10.md`](recommendations10.md)) → Fixed in `v0.11.0`
 
 **Audited commits:** `e6369f3` (Round-9 report) + `98ddfb9` (pre-registered code) + `9002693` (`v0.10.0` results/docs, zero amends).
