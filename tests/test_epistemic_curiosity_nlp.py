@@ -2419,7 +2419,7 @@ def test_r7_a10_local_bounds_and_true_readings() -> None:
         ("Over 4 trials, VexaCore34 reported latency of 16 ms.", "latency", "16 ms"),
         ("After at least 3 sweeps, VexaCore34 measured latency of 16 ms.", "latency", "16 ms"),
         ("VexaCore34 recorded latency of 16 ms, under 350 W load.", "latency", "16 ms"),
-        ("P95 latency for VexaCore34 was 16 ms.", "latency", "16 ms"),
+        ("P95 latency for VexaCore34 was 16 ms.", "p95_latency", "16 ms"),
         ("VexaCore34 latency was 16 ms in Q2.", "latency", "16 ms"),
         ("VexaCore34 measured 16 ms latency with PCI5 attached.", "latency", "16 ms"),
         ("VexaCore34 reported latency of 16 ms instead of 55 ms.", "latency", "16 ms"),
@@ -2524,4 +2524,374 @@ def test_r7_a13_all_12_policies_posthoc_parity() -> None:
         else:
             post_acc = evaluate_posthoc_gate(recs, score_key, th.abstain_threshold_for(m))
         assert abs(stored_acc - post_acc) < 1e-12, f"Parity mismatch on {m}: stored={stored_acc} post={post_acc}"
+
+
+# ==============================================================================
+# Round-8 Audit Remediation Tests (B1-B12) - Fresh wordings, DEV-only seeds 5400+
+# ==============================================================================
+
+
+def test_r8_b1_b6_b7_status_links_and_value_negation() -> None:
+    """Round-8 B1/B6/B7:
+    - 'Earlier X readings have been superseded', 'The X brochure was withdrawn', 'withdrew the travel claims'
+      never self-deprecate the new reading; 'superseded in May 2024' works; 'The 90 ms reading was superseded
+      by the 12 ms reading' resolves cleanly; a lone retracted reading abstains!
+    - Negated component-first links ('VexaCore34 is not used by KestrelNet12') work with exact polarity;
+      'May' date links work; comma asides work; non-dependency comparatives/alternatives/successors rejected.
+    - Value negation is clause-scoped (subordinate 'while/when' and semicolon clauses never flip main reading).
+    """
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    aud = SheafConsistencyAuditor()
+    old_doc = Document("old", "Note", "ApexCore51 reported latency of 90 ms. Dated 2024-02-01.", 10)
+
+    # 1. B1: Three Round-8 G1 regression sentences on NEW doc -> NONE self-deprecates!
+    for idx, extra in enumerate(
+        (
+            "Earlier ApexCore51 readings have been superseded.",
+            "The ApexCore51 brochure was withdrawn.",
+            "The team withdrew the travel claims.",
+        )
+    ):
+        new_doc = Document(
+            f"new_{idx}",
+            "Note",
+            f"ApexCore51 reported latency of 12 ms. Dated 2024-08-15. {extra}",
+            16,
+        )
+        claims = extract_claims(old_doc) + extract_claims(new_doc)
+        new_c = [c for c in claims if c.doc_id == new_doc.doc_id]
+        assert new_c and not new_c[0].is_deprecated, f"Self-deprecated on: {extra}"
+        ws = aud.analyze(claims, prefer_latest=True)
+        assert len(ws) == 1 and ws[0].resolved and ws[0].resolution_doc_id == new_doc.doc_id
+
+    # 2. B1: Month 'May' is NOT a modal verb; passive 'The 90 ms reading was superseded by the 12 ms reading'
+    d_may_old = Document(
+        "may_old",
+        "Note",
+        "ApexCore51 reported latency of 90 ms. This reading was superseded in May 2024.",
+        14,
+    )
+    d_may_new = Document("may_new", "Note", "ApexCore51 reported latency of 12 ms.", 8)
+    ws_may = aud.analyze(extract_claims(d_may_old) + extract_claims(d_may_new))
+    assert len(ws_may) == 1 and ws_may[0].resolved and ws_may[0].resolution_doc_id == "may_new"
+
+    d_pass_sup = Document(
+        "pass_sup",
+        "Note",
+        "ApexCore51 reported latency of 12 ms. The 90 ms reading was superseded by the 12 ms reading.",
+        16,
+    )
+    ws_ps = aud.analyze(extract_claims(old_doc) + extract_claims(d_pass_sup))
+    assert len(ws_ps) == 1 and ws_ps[0].resolved and ws_ps[0].resolution_doc_id == "pass_sup"
+
+    # 3. B1: Lone retracted reading MUST abstain!
+    d_lone_ret = Document(
+        "lone_ret",
+        "Note",
+        "ApexCore51 reported latency of 12 ms. This reading was later retracted.",
+        12,
+    )
+    u_lone = compute_belief_uncertainty_for_claims("What is the latency of ApexCore51?", [d_lone_ret])
+    assert u_lone.best_candidate is None, f"Answered lone retracted claim: {u_lone}"
+
+    # 4. B6: Component-first negated links (neg_scope!), 'May' dated links, comma asides, 'in' links, non-links!
+    c_neg_comp = extract_claims(Document("nc", "R", "VexaCore34 is not used by KestrelNet12.", 8))
+    assert any(c.polarity < 0.0 and {c.subject, c.value} == {"KestrelNet12", "VexaCore34"} for c in c_neg_comp)
+
+    c_may_link = extract_claims(Document("ml", "R", "KestrelNet12 uses VexaCore34 as of May 2025.", 8))
+    assert any(c.subject == "KestrelNet12" and c.value == "VexaCore34" and c.polarity > 0.0 for c in c_may_link)
+
+    c_aside = extract_claims(Document("as", "R", "KestrelNet12, benchmarked in March, runs on VexaCore34.", 9))
+    assert any(c.subject == "KestrelNet12" and c.value == "VexaCore34" and c.polarity > 0.0 for c in c_aside)
+
+    c_inside = extract_claims(Document("ins", "R", "VexaCore34 is mounted in KestrelNet12.", 7))
+    assert any(c.subject == "KestrelNet12" and c.value == "VexaCore34" and c.polarity > 0.0 for c in c_inside)
+
+    for idx, bad_sent in enumerate(
+        (
+            "KestrelNet12 is an alternative to NimbusGrid44.",
+            "KestrelNet12 is the successor to NimbusGrid44.",
+            "KestrelNet12 is similar to NimbusGrid44.",
+            "KestrelNet12 was preferred to NimbusGrid44.",
+            "KestrelNet12 lost to NimbusGrid44 in throughput trials.",
+        )
+    ):
+        cl = extract_claims(Document(f"nl_{idx}", "R", bad_sent, 9))
+        pos_l = [c for c in cl if c.polarity > 0.0 and c.predicate in ("uses", "operates_on", "depends_on", "relies_on", "connects_to", "linked_to")]
+        assert not pos_l, f"False positive link on {bad_sent!r}: {pos_l}"
+
+    # 5. B7: Clause-scoped value negation
+    for idx, sent in enumerate(
+        (
+            "VexaCore34 reported latency of 12 ms while the spare fan was not running.",
+            "The spare fan was not running when VexaCore34 reported latency of 12 ms.",
+            "VexaCore34 could not be stopped; it reported latency of 12 ms.",
+        )
+    ):
+        cl = extract_claims(Document(f"vn_{idx}", "R", sent, 14))
+        assert any(
+            c.subject == "VexaCore34" and c.predicate == "latency" and c.value == "12 ms" and c.polarity > 0.0
+            for c in cl
+        ), f"False value negation on {sent!r}: {cl}"
+
+
+def test_r8_b2_b3_question_parser_and_no_heldout_phrases_in_src() -> None:
+    """Round-8 B2 & B3: Structural parser handles adjuncts, relative clauses, 'whatever R runs on',
+    'last year' temporal modifier, 1-entity 'Which ... is the most recent?', 'now'/'currently',
+    3-hop chains, and ZERO heldout/heldout2-only multi-word template phrases appear in auditor.py
+    or rag_agent.py.
+    """
+    import re as _re
+
+    from epistemic_curiosity_nlp import benchmark as bm
+    from epistemic_curiosity_nlp.rag_agent import _parse_question, compute_belief_uncertainty_for_claims
+
+    # 1. B2 question parsing cases (G2)
+    p1 = _parse_question("During the benchmark, what is the latency of the subsystem used by KestrelNet12?")
+    assert p1.target_predicate == "latency" and p1.requested_hops == 1
+
+    p2 = _parse_question("Under the current setup, what is the latency of the subsystem that carries KestrelNet12?")
+    assert p2.target_predicate == "latency" and p2.requested_hops == 1
+
+    p3 = _parse_question("What is the latency of the cabinet KestrelNet12 is mounted in?")
+    assert p3.target_predicate == "latency" and p3.requested_hops == 1
+
+    p4 = _parse_question("What is the latency of whatever KestrelNet12 runs on?")
+    assert p4.target_predicate == "latency" and p4.requested_hops == 1
+
+    p5 = _parse_question("What was the latency of the subsystem used by KestrelNet12 last year?")
+    assert p5.target_predicate == "latency" and p5.requested_hops == 1
+
+    p6 = _parse_question("What is the latency of the chip that drives the subsystem of KestrelNet12?")
+    assert p6.target_predicate == "latency" and p6.requested_hops == 2
+
+    p7 = _parse_question("Which latency reading for the subsystem used by KestrelNet12 is the most recent?")
+    assert p7.comparison_mode is None and p7.asks_latest and p7.requested_hops == 1
+
+    p8 = _parse_question("What is the latency of the subsystem used by KestrelNet12 now?")
+    assert p8.asks_latest and p8.requested_hops == 1
+
+    p9 = _parse_question("What is the latency of the die inside the chip behind the subsystem used by KestrelNet12?")
+    assert p9.requested_hops == 3
+
+    # 3-hop chain resolution end-to-end!
+    docs_3h = [
+        Document("h1", "R", "KestrelNet12 uses SubMod21.", 5),
+        Document("h2", "R", "SubMod21 runs on ChipCore32.", 5),
+        Document("h3", "R", "ChipCore32 is built on SiliconDie43.", 6),
+        Document("h4", "R", "SiliconDie43 reported latency of 7 ms.", 6),
+    ]
+    u3 = compute_belief_uncertainty_for_claims(
+        "What is the latency of the die inside the chip behind the subsystem used by KestrelNet12?",
+        docs_3h,
+    )
+    assert u3.best_candidate == "7 ms"
+
+    # 2. B3: Zero >= 3-word HO/HO2-only domain/template phrases in auditor.py or rag_agent.py!
+    def _ngrams(split_dict: dict[str, tuple[str, ...]]) -> set[str]:
+        out: set[str] = set()
+        for tpls in split_dict.values():
+            for t in tpls:
+                clean = _re.sub(r"\{[a-z_]+\}", " X ", t).lower()
+                words = _re.findall(r"[a-z]+", clean)
+                for n in (3, 4):
+                    for i in range(len(words) - n + 1):
+                        g = tuple(words[i : i + n])
+                        if "x" not in g:
+                            out.add(" ".join(g))
+        return out
+
+    dev_g = _ngrams(bm.TEMPLATE_FAMILIES_DEV)
+    ho_only = (_ngrams(bm.TEMPLATE_FAMILIES_HELDOUT) | _ngrams(bm.TEMPLATE_FAMILIES_HELDOUT2)) - dev_g
+    # Allow strictly generic 3-word English grammar phrases ("has not been", etc.)
+    generic_grammar = {"has not been", "does not use", "was not used", "is not used"}
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    for rel in ("src/epistemic_curiosity_nlp/auditor.py", "src/epistemic_curiosity_nlp/rag_agent.py"):
+        txt = (repo_root / rel).read_text(encoding="utf-8").lower()
+        hits = [p for p in sorted(ho_only - generic_grammar) if _re.search(r"\b" + _re.escape(p) + r"\b", txt)]
+        assert not hits, f"Held-out template phrases found in {rel}: {hits[:15]}"
+
+
+def test_r8_b4_b5_b8_no_comparison_guesses_and_exact_two_way_ci() -> None:
+    """Round-8 B4/B5/B8:
+    - Incomplete comparison (only 1 side found) NEVER guesses -> abstains 100%.
+    - Two-way cluster bootstrap CI in compute_eu_vs_h_ablation uses shared record_abstains
+      so identical gate decisions produce exact [0.0, 0.0] CIs and populates within-policy AURC(EU) vs AURC(H).
+    """
+    from epistemic_curiosity_nlp.analysis import compute_eu_vs_h_ablation
+    from epistemic_curiosity_nlp.rag_agent import compute_belief_uncertainty_for_claims
+
+    # 1. B4: Incomplete comparison -> best_candidate is None (never guesses!)
+    docs_inc = [
+        Document("d1", "R", "KestrelNet12 uses VexaCore34.", 5),
+        Document("d2", "R", "VexaCore34 reported latency of 14 ms.", 6),
+    ]
+    q_inc = "Which system has lower latency: KestrelNet12 or NimbusGrid44?"
+    u_inc = compute_belief_uncertainty_for_claims(q_inc, docs_inc)
+    assert u_inc.best_candidate is None, f"Guessed incomplete comparison: {u_inc}"
+
+    q_task = QueryTask("q_inc", q_inc, "unanswerable_boundary", "comparison", (), None, seed_entities=("KestrelNet12", "NimbusGrid44"))
+    ep_inc = run_rag_episode("c_q_hybrid_curiosity", docs_inc, q_task, seed=5401)
+    assert ep_inc.abstained and ep_inc.predicted_answer is None
+
+    # 2. B5 & B8: Synthetic records with unresolved conflicts where EU & H agree 100% -> BOTH CIs are [0.0, 0.0]!
+    recs = []
+    for seed in range(10):
+        for q_i in range(4):
+            has_conf = q_i == 0
+            recs.append(
+                {
+                    "method": "c_q_hybrid_curiosity",
+                    "regime": "contradiction_audit",
+                    "seed": seed,
+                    "query_id": f"s{seed}_q{q_i}",
+                    "best_candidate": "12 ms",
+                    "candidate_matches_gold": not has_conf,
+                    "is_unanswerable": has_conf,
+                    "forced_tie_abstain": False,
+                    "has_unresolved_conflict": has_conf,
+                    "rule_only_answerable": not has_conf,
+                    "final_epistemic": 0.40 if has_conf else 0.10,
+                    "final_total_entropy": 0.90 if has_conf else 0.30,
+                    "abstained": has_conf,
+                    "calibrated_correct": True,
+                }
+            )
+    ab = compute_eu_vs_h_ablation(recs, recs)
+    cmp = ab["c_q_hybrid_curiosity"]
+    assert cmp["heldout_diff_eu_minus_h"] == 0.0
+    assert cmp["diff_ci_low"] == 0.0 and cmp["diff_ci_high"] == 0.0
+    assert cmp["diff_ci_low_two_way"] == 0.0 and cmp["diff_ci_high_two_way"] == 0.0
+    assert "within_aurc_eu" in cmp and "within_aurc_h" in cmp and "within_aurc_h_minus_eu" in cmp
+
+
+def test_r8_b9_b10_b11_b12_verifier_metrics_copies_markdown_mcp(tmp_path: pathlib.Path) -> None:
+    """Round-8 B9/B10/B11/B12:
+    - Verifier rejects duplicate markers, stray table rows outside markers, and empty manifest/symbolic files.
+    - Hardware codes H100/RTX4090 accepted; 'idle power' distinct from 'power'; 'memory of the power unit'
+      parses 'memory'; 'Measured by the night shift on 2025-03-04' extracts date; 'should reach latency of 5 ms'
+      and 'Latency target for X: 5 ms' rejected.
+    - Two differently-wrapped forwards (and re-dated forward) of an original cluster into 1 source.
+    - Multi-system Markdown chunking carries nearest heading; '| Chip | Latency (ms) |' & bullet '(was 90 ms)' work.
+    - ecnlp_detect_contradictions returns error on empty dir; token_budget=1 reads 0 docs.
+    """
+    import importlib.util
+    import os
+    import shutil
+
+    from epistemic_curiosity_nlp.auditor import load_documents_from_paths
+    from epistemic_curiosity_nlp.mcp_server import handle_jsonrpc_message
+    from epistemic_curiosity_nlp.rag_agent import (
+        _cluster_duplicate_docs,
+        _parse_question,
+        compute_belief_uncertainty_for_claims,
+    )
+
+    # 1. B9: Verifier rejects duplicate markers, stray rows, empty manifest, empty symbolic_verification
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    vpath = repo_root / "experiments" / "verify_readme_tables.py"
+    spec = importlib.util.spec_from_file_location("verify_readme_tables_r8", vpath)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    vdir = tmp_path / "vrepo"
+    shutil.copytree(repo_root / "results", vdir / "results")
+    blocks = mod.render_all_tables(vdir)
+    base_readme = "\n\n".join(
+        f"<!-- AUTO:{k}:START -->\n{v}\n<!-- AUTO:{k}:END -->" for k, v in blocks.items()
+    )
+    (vdir / "README.md").write_text(base_readme, encoding="utf-8")
+    assert mod.verify_readme(vdir) == []
+
+    # Stray row immediately after TABLE_1 END
+    (vdir / "README.md").write_text(
+        base_readme.replace("<!-- AUTO:TABLE_1:END -->", "<!-- AUTO:TABLE_1:END -->\n| fake | 99% |"),
+        encoding="utf-8",
+    )
+    assert any("STRAY" in e for e in mod.verify_readme(vdir))
+
+    # Empty manifest.json
+    (vdir / "README.md").write_text(base_readme, encoding="utf-8")
+    orig_man = (vdir / "results/manifest.json").read_text(encoding="utf-8")
+    (vdir / "results/manifest.json").write_text("{}", encoding="utf-8")
+    assert any("manifest.json" in e for e in mod.verify_readme(vdir))
+    (vdir / "results/manifest.json").write_text(orig_man, encoding="utf-8")
+
+    # Empty symbolic_verification.json
+    (vdir / "results/symbolic_verification.json").write_text("[]", encoding="utf-8")
+    assert any("symbolic_verification.json" in e for e in mod.verify_readme(vdir))
+
+    # 2. B10: H100/RTX4090, idle power vs power, 'memory of the power unit', night shift date, targets
+    c_gpu = extract_claims(Document("gpu", "R", "H100 reported power of 700 W. RTX4090 reported latency of 4 ms.", 12))
+    assert any(c.subject == "H100" and c.value == "700 W" for c in c_gpu)
+    assert any(c.subject == "RTX4090" and c.value == "4 ms" for c in c_gpu)
+
+    d_idle = Document("idle", "R", "VexaCore34 idle power is 45 W.", 7)
+    u_plain_p = compute_belief_uncertainty_for_claims("What is the power of VexaCore34?", [d_idle])
+    u_idle_p = compute_belief_uncertainty_for_claims("What is the idle power of VexaCore34?", [d_idle])
+    assert u_plain_p.best_candidate is None
+    assert u_idle_p.best_candidate == "45 W"
+
+    assert _parse_question("What is the memory of the power unit used by KestrelNet12?").target_predicate == "memory"
+
+    c_shift = extract_claims(Document("sh", "R", "VexaCore34 reported latency of 14 ms. Measured by the night shift on 2025-03-04.", 14))
+    assert c_shift and c_shift[0].published_date == "2025-03-04"
+
+    for idx, tgt in enumerate(("VexaCore34 should reach latency of 5 ms.", "Latency target for VexaCore34: 5 ms.")):
+        cl_t = extract_claims(Document(f"tgt_{idx}", "R", tgt, 8))
+        assert not [c for c in cl_t if c.predicate == "latency"], f"Extracted target as reading: {tgt!r} -> {cl_t}"
+
+    # 3. B11: Two differently-wrapped forwards + re-dated forward collapse into 1 source!
+    orig = "KestrelNet12 uses VexaCore34 across rack telemetry lines in building four."
+    fwd1 = f"Forwarded from Ops Desk: {orig}"
+    fwd2 = f"Copied for quarterly archive log: {orig}"
+    fwd3 = f"Dated 2025-02-10. Re-posted note: {orig}"
+    cl_fwds = _cluster_duplicate_docs(["o", "f1", "f2", "f3"], {"o": orig, "f1": fwd1, "f2": fwd2, "f3": fwd3})
+    assert len(cl_fwds) == 1, f"Wrapped/re-dated forwards inflated source count: {cl_fwds}"
+
+    # 4. B12: Multi-system Markdown chunk nearest heading + Chip/Latency (ms) table + bullet (was 90 ms)
+    md_dir = tmp_path / "md_docs"
+    md_dir.mkdir()
+    md_body = (
+        "# AlphaSys11\n\n"
+        + ("Routine diagnostic telemetry line for first rack bay. " * 22)
+        + "\n\n# BetaSys22\n\n"
+        + ("Secondary commissioning narrative for second rack bay. " * 22)
+        + "\n\n- latency: 12 ms (was 90 ms)\n\n"
+        + "| Chip | Latency (ms) |\n|---|---|\n| NovaChip55 | 14 |\n"
+    )
+    (md_dir / "multi.md").write_text(md_body, encoding="utf-8")
+    md_docs = load_documents_from_paths([md_dir], chunk_words=100)
+    md_claims = [c for d in md_docs for c in extract_claims(d)]
+    assert any(c.subject == "BetaSys22" and c.predicate == "latency" and c.value == "12 ms" for c in md_claims), md_claims
+    assert not any(c.subject == "AlphaSys11" and c.value == "12 ms" for c in md_claims), md_claims
+    assert any(c.subject == "NovaChip55" and c.predicate == "latency" and c.value == "14 ms" for c in md_claims), md_claims
+
+    # 5. B12: MCP ecnlp_detect_contradictions on empty directory returns error + token_budget=1 reads 0 docs
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    old_v = os.environ.get("ECNLP_ALLOWED_ROOTS")
+    os.environ["ECNLP_ALLOWED_ROOTS"] = str(tmp_path)
+    try:
+        mcp_emp = handle_jsonrpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {"name": "ecnlp_detect_contradictions", "arguments": {"paths": [str(empty_dir)]}},
+            }
+        )
+        assert mcp_emp is not None and mcp_emp["result"].get("isError") is True
+    finally:
+        if old_v is None:
+            os.environ.pop("ECNLP_ALLOWED_ROOTS", None)
+        else:
+            os.environ["ECNLP_ALLOWED_ROOTS"] = old_v
+
+    tiny_doc = [Document("d0", "R", "VexaCore34 reported latency of 14 ms across ten runs.", 9)]
+    q_tiny = QueryTask("qt", "What is the latency of VexaCore34?", "clean_multihop", "inference", (), "14 ms", seed_entities=("VexaCore34",))
+    ep_tiny = run_rag_episode("c_q_hybrid_curiosity", tiny_doc, q_tiny, seed=5403, token_budget=1)
+    assert ep_tiny.total_tokens_read == 0 and ep_tiny.abstained
 

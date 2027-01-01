@@ -180,6 +180,8 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
         paths, roots = _validate_paths(arguments.get("paths"))
         docs = load_documents_from_paths(paths, allowed_roots=roots)
+        if not docs:
+            return {"error": "No readable documents found in supplied paths."}
         claims = [c for d in docs for c in extract_claims(d)]
         auditor = SheafConsistencyAuditor()
         witnesses = [asdict(w) for w in auditor.analyze(claims)]

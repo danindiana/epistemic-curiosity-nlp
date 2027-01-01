@@ -292,7 +292,7 @@ class _ReadAccountedCorpus:
         if doc_id in self._read_cache:
             return self._read_cache[doc_id]
         _, doc_tokens = self.get_header(doc_id)
-        if self.total_tokens_read + doc_tokens > self._token_budget and self.read_docs:
+        if self.total_tokens_read + doc_tokens > self._token_budget:
             return None
         doc = self._index.get_doc(doc_id)
         self.read_ids.add(doc_id)
@@ -489,10 +489,18 @@ def _pred_matches(claim_pred: str, target_pred: str | None) -> bool:
     tp = _norm_pred(target_pred)
     if cp == tp:
         return True
+    # Round-8 B10: Physical sub-mode qualifiers (idle_power, peak_power, p99_latency, etc.)
+    # require exact predicate equality so 'idle_power' never answers plain 'power' and vice versa.
+    cp_parts = cp.split("_")
+    tp_parts = tp.split("_")
+    if any(p in _SUBMODE_QUALIFIERS for p in cp_parts) or any(
+        p in _SUBMODE_QUALIFIERS for p in tp_parts
+    ):
+        return False
     # Allow safe multi-word overlap (e.g., "operating_temperature" vs "temperature", "purchase_cost" vs "cost")
     # ONLY on full token boundaries, never matching unrelated metrics.
-    cp_toks = {t for t in cp.split("_") if len(t) > 2}
-    tp_toks = {t for t in tp.split("_") if len(t) > 2}
+    cp_toks = {t for t in cp_parts if len(t) > 2}
+    tp_toks = {t for t in tp_parts if len(t) > 2}
     return bool(cp_toks and tp_toks and (cp_toks <= tp_toks or tp_toks <= cp_toks))
 
 
@@ -509,30 +517,136 @@ def _extract_numeric(val: str) -> float | None:
         return None
 
 
+_LEADING_ADJUNCT_RE = re.compile(
+    r"^(?:during|under|within|for|in|on|at|across|after|before|according\s+to|based\s+on|given)\b[^,?]*,\s*",
+    re.IGNORECASE,
+)
+_TRAILING_CONDITION_RE = re.compile(
+    r"\b(?:under|during|within|in)\s+(?:load|stress|testing|benchmark(?:s|ing)?|review|production|operation|the\s+current\s+(?:setup|config|configuration|regime|load)|these\s+conditions)\b",
+    re.IGNORECASE,
+)
+_COMPONENT_HEAD_NOUNS: frozenset[str] = frozenset(
+    {
+        "unit",
+        "module",
+        "subsystem",
+        "component",
+        "chip",
+        "board",
+        "engine",
+        "controller",
+        "supply",
+        "bank",
+        "bus",
+        "link",
+        "tier",
+        "layer",
+        "node",
+        "rack",
+        "chassis",
+        "card",
+        "pack",
+        "stage",
+        "rail",
+        "plane",
+        "fabric",
+        "mesh",
+        "grid",
+        "core",
+        "array",
+        "block",
+        "bridge",
+        "driver",
+        "sensor",
+        "meter",
+        "cabinet",
+        "enclosure",
+    }
+)
+_NON_LINK_REL_VERBS: frozenset[str] = frozenset(
+    {
+        "is",
+        "was",
+        "are",
+        "were",
+        "has",
+        "had",
+        "have",
+        "does",
+        "did",
+        "do",
+        "will",
+        "would",
+        "can",
+        "could",
+        "may",
+        "might",
+        "reports",
+        "report",
+        "reported",
+        "records",
+        "record",
+        "recorded",
+        "measures",
+        "measure",
+        "measured",
+        "logs",
+        "log",
+        "logged",
+        "shows",
+        "show",
+        "shown",
+        "lists",
+        "list",
+        "listed",
+        "contains",
+        "equals",
+        "exceeds",
+        "matches",
+        "achieves",
+        "delivers",
+        "yields",
+        "reaches",
+        "posts",
+    }
+)
+_TEMPORAL_YEAR_PREFIX_RE = re.compile(
+    r"\b(?:last|this|next|past|prior|previous|per|every|each|a|one|two|three|four|five|fiscal|calendar)\s+$",
+    re.IGNORECASE,
+)
+
+
 def _count_structural_hops(question: str, root: str, target_pred: str | None) -> int:
     """Count relational component-chaining steps between the queried metric and ``root``
-    purely from English grammatical structure (Round-7 A2 — zero verb-list or 'underlying' shortcuts).
+    purely from general English grammatical structure (Round-7 A2 / Round-8 B2, B3).
 
-    Examples:
-      - 'What is the latency of R?' -> 0
-      - 'What is R's latency?' -> 0
-      - 'What is the latency of the subsystem used by R?' -> 1
-      - 'What is the latency of the subsystem underlying R?' -> 1
-      - 'Which latency applies to R's backing subsystem?' -> 1
-      - 'What is the latency of the component behind the subsystem used by R?' -> 2
-      - 'What is the latency of the underlying hardware component used by R?' -> 2
-      - 'What is the latency of the board supporting R's compute module?' -> 2
-      - 'What is the latency of the chip of the subsystem of R?' -> 2
+    Supports arbitrary hop depth (0, 1, 2, 3, ...), strips leading adverbial adjuncts,
+    and handles possessives, subject/object relative clauses, passive/active participles,
+    spatial prepositions, and compositional genitive chains.
     """
     q_norm = question.replace("\u2019", "'").replace("\u2018", "'")
     q_low = q_norm.lower()
-    r_esc = re.escape(root.lower())
-    pred_words = set(_KNOWN_PREDICATES) | (
-        {target_pred.lower()} if target_pred and target_pred != _UNKNOWN_PRED_TOKEN else set()
-    )
+    r_low = root.lower()
+    r_esc = re.escape(r_low)
+
+    # Strip leading adverbial adjunct ("During the test, ...", "Under the current setup, ...")
+    # whenever the root entity does not appear inside the adjunct.
+    while True:
+        adj_m = _LEADING_ADJUNCT_RE.match(q_low)
+        if adj_m is not None and not re.search(rf"\b{r_esc}\b", adj_m.group(0)):
+            q_low = q_low[adj_m.end() :]
+        else:
+            break
+    # Strip trailing non-structural operating-condition modifiers ("under load", "in production")
+    q_low = _TRAILING_CONDITION_RE.sub("", q_low)
+
+    pred_words = set(_KNOWN_PREDICATES) | {"release", "launch", "deployment", "published"}
+    if target_pred and target_pred != _UNKNOWN_PRED_TOKEN:
+        pred_words.update(target_pred.lower().split("_"))
 
     steps = 0
-    # 1. Possessive chain rooted at R: "R's <non-metric noun>" (and double possessive "R's X's Y")
+
+    # 1. Possessive chain rooted at R: "R's <non-metric noun>" (and nested "R's X's Y")
     poss_m = re.search(rf"\b{r_esc}'s\s+([a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*)?)", q_low)
     if poss_m is not None:
         after_words = poss_m.group(1).split()
@@ -541,29 +655,41 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
             if re.search(rf"\b{r_esc}'s\s+[a-z][a-z0-9_\s-]{{1,24}}?'s\s+[a-z]", q_low):
                 steps += 1
 
-    # 2. Relative clause where R is the grammatical subject of a dependency verb:
-    #    "the tier that R runs on", "the platform on which R operates", "the unit R relies on"
-    rel_matches = re.findall(
-        rf"\b(?:(?:that|which|where|(?:on|in|through|over|upon)\s+which)\s+{r_esc}\s+[a-z]{{2,}}|"
-        rf"(?:the|a|an)\s+[a-z][a-z\s-]{{1,24}}?\s+{r_esc}\s+(?:uses?|operates?|runs?|relies?|depends?|connects?))",
+    # 2a. Relative clause where R is grammatical subject ("that R runs on", "whatever R runs on",
+    #     "on which R operates", "the cabinet R is mounted in", "the unit R relies on").
+    #     In a zero-relativizer clause ("the cabinet R is mounted in"), the token immediately before R
+    #     must be a noun (NOT a preposition like "by" or "of"!) and R's verb must be finite (s/ed or passive).
+    rel_r_subj = re.findall(
+        rf"\b(?:(?:that|which|where|whatever|(?:on|in|through|over|upon|with)\s+which)\s+{r_esc}\s+[a-z]{{2,}}|"
+        rf"(?:the|a|an|whatever)\s+(?:[a-z][a-z-]*\s+){{0,3}}"
+        rf"(?!(?:by|of|to|for|on|in|with|from|behind|beneath|under|below|inside|within|through|over|upon|at|into|onto|atop)\b)[a-z][a-z-]*\s+"
+        rf"{r_esc}\s+(?:(?:is|was)\s+[a-z]+(?:ed|en|t)\s+(?:on|by|in|into|onto|atop|with)|"
+        rf"(?!(?:{'|'.join(sorted(_NON_LINK_REL_VERBS))})\b)[a-z]{{3,}}(?:s|ed)\b))",
         q_low,
     )
-    steps += len(rel_matches)
+    steps += len(rel_r_subj)
 
-    # 3. Past-participial passive link phrases: "<V-ed/en/t> (by|to|on|onto|atop) (the|a|an|<R>)"
-    #    (e.g., "used by R", "operated by R", "connected to R", "hosted on R", "built on the ...")
-    #    Exclude question-framing participles like "reported for", "logged for", "recorded for", "measured for".
+    # 2b. Subject-relative clause with active verb taking R or a nested noun phrase as object
+    #     ("that carries R", "which drives the subsystem", "that runs the module").
+    for srel_m in re.finditer(
+        rf"\b(?:that|which)\s+([a-z]{{3,}}s)\s+(?:{r_esc}\b|(?:the|a|an)\s+[a-z])",
+        q_low,
+    ):
+        if srel_m.group(1) not in _NON_LINK_REL_VERBS:
+            steps += 1
+
+    # 3. Past-participial passive link phrases: "<V-ed/en/t> (by|to|on|onto|atop|in|into|with) (the|a|an|<R>)"
+    #    Exclude reporting/measurement participles ("reported", "measured", "recorded", etc.).
     past_link_matches = re.findall(
-        r"\b(?!reported\b|recorded\b|logged\b|measured\b|observed\b|listed\b|noted\b|published\b|released\b|introduced\b)"
-        rf"([a-z]{{2,}}(?:ed|en|t))\s+(?:by|to|on|onto|atop)\s+(?:the\s+|a\s+|an\s+|{r_esc}\b)",
+        r"\b(?!reported\b|recorded\b|logged\b|measured\b|observed\b|listed\b|noted\b|published\b|"
+        r"released\b|introduced\b|updated\b|verified\b|confirmed\b|stated\b|shown\b|given\b|"
+        r"found\b|obtained\b|collected\b|tested\b|evaluated\b|benchmarked\b)"
+        rf"([a-z]{{2,}}(?:ed|en|t))\s+(?:by|to|on|onto|atop|in|into|with)\s+(?:the\s+|a\s+|an\s+|{r_esc}\b)",
         q_low,
     )
-    # Exclude "applies to" (present tense, not past) and "belongs to"
     steps += len(past_link_matches)
 
     # 4. Present-participial active links: "<V-ing> (the|a|an|<R>)"
-    #    (e.g., "powering R", "supporting R", "hosting R", "serving R", "backing R",
-    #     "feeding the layer", "underlying R", "supporting R's compute module")
     for ing_m in re.finditer(
         rf"\b([a-z]{{3,}}ing)\s+(?:(?:the|a|an)\s+[a-z]|{r_esc}\b)",
         q_low,
@@ -571,36 +697,40 @@ def _count_structural_hops(question: str, root: str, target_pred: str | None) ->
         w = ing_m.group(1)
         if w not in _NON_LINK_ING_WORDS:
             steps += 1
-    # Also handle prenominal "underlying <noun phrase>" when ANOTHER link step follows
-    # (e.g. "underlying hardware component used by R" -> underlying + used by = 2;
-    #  whereas "subsystem underlying R" was already counted once above -> 1!)
+    # Prenominal "underlying <noun>" (when R is not directly the word after "underlying")
     if re.search(rf"\bunderlying\s+(?!{r_esc}\b)[a-z]", q_low):
         steps += 1
 
-    # 5. Spatial/architectural layering prepositions linking two nouns/entities:
-    #    "behind the ...", "beneath the ...", "under the ...", "below the ...", "underneath the ...",
-    #    "behind R's ...", "inside the ... of R"
+    # 5. Spatial/architectural layering prepositions linking two nouns/entities
     spatial_matches = re.findall(
         rf"\b(?:behind|beneath|under|below|underneath|inside|within)\s+(?:(?:the|a|an)\s+[a-z]|{r_esc}\b)",
         q_low,
     )
     steps += len(spatial_matches)
 
-    # 6. Chained genitive "of the <non-metric> of ... <R>" when no participle/relative already linked it:
-    #    e.g. "latency of the subsystem of R" (1 hop) or "latency of the chip of the subsystem of R" (2 hops)
-    if steps == 0:
-        of_chain = re.findall(
-            r"\bof\s+(?:the|a|an)\s+([a-z][a-z0-9_-]*)\s+of\b",
-            q_low,
+    # 6. Compositional genitive links:
+    #    - Intermediate "of (the|a|an) <non-metric-noun> of" (e.g. "of the subsystem of ...")
+    #    - Terminal "<non-metric-noun> of R" (e.g. "subsystem of R" in "chip that drives the subsystem of R")
+    for gen_m in re.finditer(r"\bof\s+(?:the|a|an)\s+(?:[a-z0-9_-]+\s+){0,2}([a-z][a-z0-9_-]*)\s+of\b", q_low):
+        noun = gen_m.group(1)
+        if noun not in pred_words:
+            steps += 1
+    # Terminal "<non-metric-noun> of R" (avoid double-counting if already part of "of the <noun> of R" above!)
+    term_m = re.search(rf"\b([a-z][a-z0-9_-]*)\s+of\s+{r_esc}\b", q_low)
+    if term_m is not None:
+        head_noun = term_m.group(1)
+        before_head = q_low[: term_m.start()].rstrip()
+        already_counted_as_inter = bool(
+            re.search(r"\bof\s+(?:the|a|an)(?:\s+[a-z0-9_-]+){0,2}$", before_head)
         )
-        for noun in of_chain:
-            if noun not in pred_words and noun not in {"release", "launch", "deployment"}:
-                steps += 1
-        # Check if a second "of <R>" closes a nested genitive chain
-        if steps > 0 and re.search(rf"\bof\s+(?:the\s+|a\s+|an\s+)?{r_esc}\b", q_low):
-            pass  # already counted each intermediate "of the <noun> of"
+        if (
+            not already_counted_as_inter
+            and head_noun not in pred_words
+            and head_noun not in {"reading", "readings", "value", "values", "figure", "metric", "rate", "level"}
+        ):
+            steps += 1
 
-    return min(2, steps)
+    return steps
 
 
 def _parse_question(question: str) -> _ParsedQuestion:
@@ -643,7 +773,7 @@ def _parse_question(question: str) -> _ParsedQuestion:
     # or sentinel so we NEVER fall back to matching arbitrary systems in the corpus!
     if not entities:
         slug_m = re.search(
-            r"\b(?:by|of|for|on|to|in|through|powering|supporting|hosting|serving|backing|underlying)\s+"
+            r"\b(?:by|of|for|on|to|in|through|behind|beneath|under|underlying)\s+"
             r"(?:the\s+)?([a-z0-9][a-z0-9_-]{2,}|[A-Z]{2,}[A-Z0-9_-]*)\b",
             q_norm,
         )
@@ -652,46 +782,67 @@ def _parse_question(question: str) -> _ParsedQuestion:
         else:
             entities.append(_NO_ENTITY_TOKEN)
 
-    # 2. Detect comparison mode BEFORE predicate sub-mode checks ("minimum latency" is valid in comparisons!)
+    # 2. Detect comparison mode strictly when >= 2 entities are present (Round-8 B2:
+    #    1-entity questions like "Which latency reading ... is the most recent?" are NEVER comparisons!)
     comparison_mode: str | None = None
-    is_cmp_q = (
-        len(entities) >= 2
-        or ("which" in q_low)
+    is_cmp_q = len(entities) >= 2 and (
+        ("which" in q_low)
         or (" or " in q_low)
         or bool(re.search(r"\b(?:compare|comparing|between|versus|vs\.?)\b", q_low))
     )
 
-    # 3. Resolve target predicate structurally (NEVER leave target_pred=None wildcard!)
-    target_pred: str | None = None
-    if re.search(r"\b(?:release|launch|deployment|published)\s+year\b", q_low) or (
-        re.search(r"\byear\b", q_low) and not re.search(r"\byear-over-year\b", q_low)
-    ):
-        # Reject compound metric phrases like "year of warranty"
-        if re.search(r"\byear\s+of\s+(?:warranty|service|support)\b", q_low):
-            target_pred = _UNKNOWN_PRED_TOKEN
-        else:
-            target_pred = "year"
-    else:
-        for pred in _KNOWN_PREDICATES:
-            pm = re.search(rf"\b{re.escape(pred)}\b", q_low)
-            if pm is None:
+    # 3. Resolve target predicate by EARLIEST valid occurrence (Round-8 B2 & B10):
+    #    - Ignore temporal 'last year' / 'this year' / 'per year'
+    #    - Ignore metric words acting as modifiers of hardware nouns ('power unit', 'memory module')
+    #    - Handle 'memory bandwidth' -> 'bandwidth'
+    #    - Preserve physical sub-mode qualifiers ('idle power' -> 'idle_power', 'p99 latency' -> 'p99_latency')
+    metric_candidates: list[tuple[int, str]] = []
+
+    mb_m = re.search(r"\bmemory\s+bandwidth\b", q_low)
+    mb_span = (mb_m.start(), mb_m.end()) if mb_m is not None else None
+    if mb_m is not None:
+        metric_candidates.append((mb_m.start(), "bandwidth"))
+
+    for pred in _KNOWN_PREDICATES:
+        for pm in re.finditer(rf"\b{re.escape(pred)}\b", q_low):
+            if mb_span is not None and mb_span[0] <= pm.start() < mb_span[1]:
                 continue
-            # Check compound head noun immediately after pred (e.g. 'power efficiency', 'memory cost')
+            before_head = q_low[: pm.start()]
             after_tail = q_low[pm.end() :].lstrip()
             nxt_w_m = re.match(r"([a-z0-9_-]+)", after_tail)
-            if nxt_w_m is not None and nxt_w_m.group(1) in _COMPOUND_METRIC_HEADS:
-                target_pred = _UNKNOWN_PRED_TOKEN
-                break
-            # Check physical sub-mode qualifier immediately before pred (e.g. 'idle power', 'peak power', 'p99 latency')
-            before_head = q_low[: pm.start()].rstrip()
-            prev_w_m = re.search(r"([a-z0-9_-]+)$", before_head)
+            nxt_w = nxt_w_m.group(1) if nxt_w_m is not None else ""
+
+            if pred == "year":
+                if re.search(r"\byear-over-year\b", q_low[pm.start() : pm.start() + 14]):
+                    continue
+                if _TEMPORAL_YEAR_PREFIX_RE.search(before_head):
+                    continue
+                if re.match(r"of\s+(?:warranty|service|support)\b", after_tail):
+                    metric_candidates.append((pm.start(), _UNKNOWN_PRED_TOKEN))
+                    continue
+                metric_candidates.append((pm.start(), "year"))
+                continue
+
+            # Skip metric word modifying a component noun ("power unit", "memory module")
+            if nxt_w in _COMPONENT_HEAD_NOUNS:
+                continue
+            # Compound metric head ("power efficiency", "memory footprint", "memory cost")
+            if nxt_w in _COMPOUND_METRIC_HEADS:
+                metric_candidates.append((pm.start(), _UNKNOWN_PRED_TOKEN))
+                continue
+            # Physical sub-mode qualifier ("idle power" -> "idle_power", "p99 latency" -> "p99_latency")
+            prev_w_m = re.search(r"([a-z0-9_-]+)$", before_head.rstrip())
             if prev_w_m is not None and prev_w_m.group(1) in _SUBMODE_QUALIFIERS:
-                target_pred = _UNKNOWN_PRED_TOKEN
-                break
-            target_pred = pred
-            break
-        if target_pred is None and re.search(r"\baccurate\b", q_low):
-            target_pred = "accuracy"
+                metric_candidates.append((pm.start(), f"{prev_w_m.group(1)}_{pred}"))
+                continue
+            metric_candidates.append((pm.start(), pred))
+
+    target_pred: str | None = None
+    if metric_candidates:
+        metric_candidates.sort(key=lambda item: item[0])
+        target_pred = metric_candidates[0][1]
+    elif re.search(r"\baccurate\b", q_low):
+        target_pred = "accuracy"
 
     if target_pred is None:
         attr_m = _QUESTION_ATTR_RE.search(q_norm)
@@ -731,7 +882,9 @@ def _parse_question(question: str) -> _ParsedQuestion:
             comparison_mode = "max" if target_pred in {"latency", "power"} else "min"
 
     tokens = frozenset(t.lower() for t in _WORD_RE.findall(q_norm) if len(t) > 2)
-    asks_latest = bool(re.search(r"\b(latest|most\s+recent|newest|current|updated)\b", q_low))
+    asks_latest = bool(
+        re.search(r"\b(?:latest|most\s+recent|newest|current|currently|updated|now)\b", q_low)
+    )
 
     if comparison_mode is None and entities and entities[0] != _NO_ENTITY_TOKEN:
         requested_hops = _count_structural_hops(q_norm, entities[0], target_pred)
@@ -826,16 +979,18 @@ def _cluster_duplicate_docs(
     doc_texts: dict[str, str] | None,
     jaccard_threshold: float = 0.70,
 ) -> list[list[str]]:
-    """Order-independent complete-link clustering of duplicate/copied documents (Round-7 A9).
+    """Order-independent anchor-representative containment clustering of copies (Round-7 A9 / Round-8 B11).
 
     MUST ONLY be called on documents asserting the SAME normalized claim or SAME link edge.
     Properties:
-      - Ordered by canonical content key ``(date_or_empty, norm_text)``, so clusters are
-        100% invariant to ``doc_id`` renaming/shuffling.
-      - Complete-link rule prevents transitive chaining across drifted documents AND prevents
-        an undated copy from merging two independent differently-dated reports!
-      - Clusters re-dated near-verbatim copies (date-stripped 3-shingle Jaccard >= 0.90)
-        so forwarding/re-stamping a page cannot fabricate a second independent source.
+      - Ordered canonically by shortest date-stripped shingle count first (then date/text),
+        so the original shortest report becomes the fixed cluster anchor ``cl[0]``, 100%
+        invariant to ``doc_id`` renaming/shuffling.
+      - Comparing strictly against ``cl[0]`` prevents transitive chaining across drifted docs.
+      - Clusters wrapped forwards AND re-dated wrapped forwards against the same anchor
+        (date-stripped containment >= 0.85) so two differently-wrapped forwards count as 1 source.
+      - Never merges two independently dated reports whose date-stripped containment is < 0.85
+        (even when an undated copy of one of them is present).
     """
     unique_ids = sorted(set(doc_ids))
     n = len(unique_ids)
@@ -858,41 +1013,49 @@ def _cluster_duplicate_docs(
         iso_dt, _, _ = _extract_doc_date_detailed(raw) if raw else (None, None, 3)
         dt_map[did] = iso_dt
 
-    # Sort canonically by content (dated docs first, then normalized text) — 100% doc_id invariant!
+    # Sort shortest date-stripped document first so the original report is the anchor cl[0]
     ordered = sorted(
         unique_ids,
-        key=lambda d: (0 if dt_map[d] is not None else 1, dt_map[d] or "", norm_map[d], d),
+        key=lambda d: (
+            len(sh_nodate_map[d]),
+            0 if dt_map[d] is not None else 1,
+            dt_map[d] or "",
+            norm_map[d],
+            d,
+        ),
     )
 
-    def _pair_dup(a: str, b: str) -> bool:
+    def _is_date_stripped_copy(a: str, b: str) -> bool:
         na, nb = norm_map[a], norm_map[b]
         if not na or not nb:
             return False
-        # 1. Exact verbatim copy
         if na == nb:
             return True
-        # 2. Re-dated near-verbatim copy (only date clause changed)
-        da, db = dt_map[a], dt_map[b]
         sna, snb = sh_nodate_map[a], sh_nodate_map[b]
-        if sna and snb and min(len(sna), len(snb)) >= 6:
-            s_inter = len(sna & snb)
-            s_union = len(sna | snb)
-            if s_union > 0 and (s_inter / s_union) >= 0.90:
+        if sna and snb:
+            min_sz = min(len(sna), len(snb))
+            if min_sz >= 6 and (len(sna & snb) / min_sz) >= 0.85:
                 return True
-        # 3. Differently dated non-near-verbatim docs are ALWAYS independent reports
-        if da is not None and db is not None and da != db:
+        return False
+
+    def _matches_anchor(cand: str, anchor: str, cluster_dates: set[str]) -> bool:
+        if _is_date_stripped_copy(cand, anchor):
+            return True
+        dc = dt_map[cand]
+        # Never merge differently-dated docs unless they are date-stripped copies (>= 0.85 containment)
+        if dc is not None and cluster_dates and any(d != dc for d in cluster_dates):
             return False
-        # 4. Same-dated or undated copy/forward
-        sa, sb = sh_map[a], sh_map[b]
+        # Same-dated or undated forward/copy against anchor
+        sa, sb = sh_map[cand], sh_map[anchor]
         if sa and sb:
             inter = len(sa & sb)
             union = len(sa | sb)
             min_sz = min(len(sa), len(sb))
             if (union > 0 and (inter / union) >= jaccard_threshold) or (
                 min_sz >= 6 and (inter / min_sz) >= 0.78
-            ):
+            ) or (min_sz >= 10 and (inter / min_sz) >= 0.68):
                 return True
-        wa, wb = cw_map[a], cw_map[b]
+        wa, wb = cw_map[cand], cw_map[anchor]
         if wa and wb and min(len(wa), len(wb)) >= 8:
             w_inter = len(wa & wb)
             w_union = len(wa | wb)
@@ -901,15 +1064,19 @@ def _cluster_duplicate_docs(
         return False
 
     clusters: list[list[str]] = []
+    cluster_date_sets: list[set[str]] = []
     for did in ordered:
         placed = False
-        for cl in clusters:
-            if all(_pair_dup(did, member) for member in cl):
+        for cl, c_dates in zip(clusters, cluster_date_sets, strict=True):
+            if _matches_anchor(did, cl[0], c_dates):
                 cl.append(did)
+                if dt_map[did] is not None:
+                    c_dates.add(dt_map[did])  # type: ignore[arg-type]
                 placed = True
                 break
         if not placed:
             clusters.append([did])
+            cluster_date_sets.append({dt_map[did]} if dt_map[did] is not None else set())
 
     return [sorted(cl) for cl in clusters]
 
@@ -1056,7 +1223,7 @@ def _compute_belief_state(
     min_link_support = 0
     question_root_keys = {_norm_key(e) for e in parsed_q.question_entities}
     max_bfs_depth = (
-        2
+        max(2, parsed_q.requested_hops)
         if parsed_q.comparison_mode is not None
         else parsed_q.requested_hops
     )
@@ -1124,13 +1291,13 @@ def _compute_belief_state(
     conflict_doc_ids_set: set[str] = set()
     resolved_winners_by_subj: dict[str, tuple[str, str]] = {}
 
-    # Z8/A2: Scope conflict checks strictly to candidate nodes at the requested hop depth!
+    # Z8/A2/B2: Scope conflict checks strictly to candidate nodes at the exact requested hop depth!
     if parsed_q.comparison_mode is None:
         candidate_subj_keys = {
             sub_k
             for root in parsed_q.question_entities
             for sub_k, d in reachable_per_root.get(root, {}).items()
-            if (d == 0 if parsed_q.requested_hops == 0 else (d == 1 if parsed_q.requested_hops == 1 else d >= 2))
+            if d == parsed_q.requested_hops
         }
     else:
         candidate_subj_keys = all_reachable_keys
@@ -1255,9 +1422,12 @@ def _compute_belief_state(
                 ):
                     continue
                 win_info = resolved_winners_by_subj.get(r_sub)
-                for c in target_claims_by_subj.get(r_sub, ()):
+                subj_pos_claims = [c for c in target_claims_by_subj.get(r_sub, ()) if c.polarity > 0.0]
+                if subj_pos_claims and all(c.is_deprecated for c in subj_pos_claims):
+                    continue
+                for c in subj_pos_claims:
                     parsed_num = _parse_numeric_value(c.value)
-                    if parsed_num is None or c.polarity <= 0.0:
+                    if parsed_num is None:
                         continue
                     target_supporting_doc_ids.add(c.doc_id)
                     c_vk = _normalize_value(c.value)
@@ -1355,8 +1525,8 @@ def _compute_belief_state(
             has_chain_answer = False
             for e in cmp_entities:
                 alpha_map[e] = 0.25 + (0.35 * root_weights[e] if e in root_vals else 0.0)
-            found_es = [e for e in cmp_entities if e in root_vals]
-            best_candidate = found_es[0] if len(found_es) == 1 else None
+            # Round-8 B4: NEVER guess a comparison when any compared entity is missing a value!
+            best_candidate = None
     else:
         alpha_map[_KEY_OTHER] = 0.25
 
@@ -1367,15 +1537,8 @@ def _compute_belief_state(
                     continue
                 supp_map = root_edge_support.get(root, {})
                 for sub_key, depth in reachable_per_root.get(root, {}).items():
-                    # Round-7 A2: Exact structural hop-depth matching!
-                    #   - 0 hops (direct question): depth 0 ONLY (never return component's value!)
-                    #   - 1 hop: depth 1 ONLY (never root own-value, never depth-2!)
-                    #   - 2 hops: depth >= 2 ONLY (never root or middle own-value when leaf is missing!)
-                    if parsed_q.requested_hops == 0 and depth != 0:
-                        continue
-                    if parsed_q.requested_hops == 1 and depth != 1:
-                        continue
-                    if parsed_q.requested_hops >= 2 and depth < 2:
+                    # Round-7 A2 / Round-8 B2: Exact structural hop-depth matching (0, 1, 2, 3, ...)!
+                    if depth != parsed_q.requested_hops:
                         continue
                     e_supp = supp_map.get(sub_key, 1)
                     for c in target_claims_by_subj.get(sub_key, ()):
@@ -1399,6 +1562,11 @@ def _compute_belief_state(
             if sig not in seen_c:
                 seen_c.add(sig)
                 dedup_chain.append((c, d, s_cnt))
+
+        # Round-8 B1: If every observed value claim at target depth was explicitly retracted/deprecated
+        # (and there is no unresolved conflict keeping both sides alive), abstain cleanly!
+        if dedup_chain and (not unresolved_witnesses) and all(c.is_deprecated for c, _, _ in dedup_chain):
+            dedup_chain = []
 
         if dedup_chain:
             has_chain_answer = True
@@ -1513,16 +1681,25 @@ def _compute_belief_state(
                     # with an observed value matching the single normalized value in val_masses!
                     only_vk = next(iter(val_masses.keys())) if val_masses else None
                     for _root_e, tied_nodes in tied_branches_per_root.items():
+                        root_k = _norm_key(_root_e)
                         for tn in set(tied_nodes):
-                            if parsed_q.requested_hops >= 2:
-                                branch_nodes = [ch for ch in link_adj.get(tn, ()) if ch != _norm_key(_root_e)]
-                            else:
-                                branch_nodes = [tn]
+                            rem_hops = max(0, parsed_q.requested_hops - 1)
+                            frontier = {tn}
+                            seen_tn = {root_k, tn}
+                            for _ in range(rem_hops):
+                                nxt_f = {
+                                    ch
+                                    for fn in frontier
+                                    for ch in link_adj.get(fn, ())
+                                    if ch not in seen_tn
+                                }
+                                seen_tn.update(nxt_f)
+                                frontier = nxt_f
                             branch_vks = {
                                 _normalize_value(c.value)
-                                for bn in branch_nodes
+                                for bn in frontier
                                 for c in target_claims_by_subj.get(bn, ())
-                                if c.polarity > 0.0
+                                if c.polarity > 0.0 and not c.is_deprecated
                             }
                             if not branch_vks or branch_vks != {only_vk}:
                                 tie_incomplete_or_conflict = True
@@ -2877,7 +3054,7 @@ def run_rag_episode(
             lp_ema = float(np.clip(direction_progress_ema[dir_key], 0.0, 1.0))
             for cid in cand_ids:
                 _, doc_tokens = corpus.get_header(cid)
-                if corpus.total_tokens_read + doc_tokens > token_budget and corpus.read_docs:
+                if corpus.total_tokens_read + doc_tokens > token_budget:
                     continue
 
                 fr_s = fr_score_map.get(cid, 0.0)

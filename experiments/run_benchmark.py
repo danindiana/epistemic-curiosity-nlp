@@ -339,12 +339,13 @@ def main() -> None:
 
         frozen_th = PolicyThresholds(abstain_thresholds=abstain_map)
         prereg_payload = {
-            "protocol_version": "v0.8.0",
+            "protocol_version": "v0.9.0",
             "created_utc": started_utc,
             "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
             "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
             "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
             "external_sealed_r7_sha256": "bcc01e30d4aed7db68f40b3e1f76867d01fbba837ed67a6799365c95815c9e11",
+            "external_sealed_r8_sha256": "0b55d8c116753d5feb99d34ed97a14ea211398d54388c95fa2e6b033b8780d6d",
             "tuning_procedure": (
                 "Single unified dev-split optimizer applied identically to every gated policy: "
                 "on DEV seeds 0..N-1 (budget=1200), choose the median of the threshold plateau on "
@@ -501,7 +502,7 @@ def main() -> None:
     total_elapsed = round(time.perf_counter() - t0, 2)
 
     manifest = {
-        "protocol_version": "v0.8.0",
+        "protocol_version": "v0.9.0",
         "started_utc": started_utc,
         "finished_utc": finished_utc,
         "git": git_meta,
@@ -511,6 +512,7 @@ def main() -> None:
         "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
         "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
         "external_sealed_r7_sha256": "bcc01e30d4aed7db68f40b3e1f76867d01fbba837ed67a6799365c95815c9e11",
+        "external_sealed_r8_sha256": "0b55d8c116753d5feb99d34ed97a14ea211398d54388c95fa2e6b033b8780d6d",
         "seeds_per_split": args.seeds,
         "queries_per_seed": args.queries_per_seed,
         "methods": list(METHODS),
@@ -555,7 +557,7 @@ def main() -> None:
     }
     (args.results_dir / "auditor_benchmark.json").write_text(json.dumps(auditor_out, indent=2), encoding="utf-8")
 
-    print(f"\n=== V0.6.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===")
+    print(f"\n=== V0.9.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===")
     print(f"  Git SHA: {git_meta['git_sha']} (dirty={git_meta['git_dirty']}) | Prereg SHA-256: {frozen_th.prereg_sha256}")
     print(f"  Total primary RAG episodes: {manifest['total_episodes']} (dev + heldout + heldout2, + 3 matched-budget sweeps)")
     for sp_name in ("dev", "heldout", "heldout2"):

@@ -16,6 +16,7 @@ from epistemic_curiosity_nlp.thresholds import (
     METHOD_GATE_SCORE,
     evaluate_posthoc_gate,
     is_record_unanswerable,
+    record_abstains,
     tune_single_threshold_on_dev,
 )
 from epistemic_curiosity_nlp.types import EpisodeResult
@@ -254,11 +255,8 @@ def compute_eu_vs_h_ablation(
         h_right_by_regime: dict[str, int] = defaultdict(int)
         slot_diffs: dict[tuple[str, int], list[float]] = defaultdict(list)
         for r in h_m:
-            no_cand = r.get("best_candidate") is None
-            forced_tie = bool(r.get("forced_tie_abstain", False))
-            has_conflict = bool(r.get("has_unresolved_conflict", False))
-            ab_h = no_cand or forced_tie or has_conflict or (float(r["final_total_entropy"]) > t_h)
-            ab_eu = no_cand or forced_tie or has_conflict or (float(r["final_epistemic"]) > t_eu)
+            ab_h = record_abstains(r, "final_total_entropy", t_h)
+            ab_eu = record_abstains(r, "final_epistemic", t_eu)
             is_unans = is_record_unanswerable(r)
             ok_h = ab_h if is_unans else ((not ab_h) and bool(r.get("candidate_matches_gold", False)))
             ok_eu = ab_eu if is_unans else ((not ab_eu) and bool(r.get("candidate_matches_gold", False)))
@@ -276,15 +274,13 @@ def compute_eu_vs_h_ablation(
                     h_right_eu_wrong += 1
                     h_right_by_regime[str(r["regime"])] += 1
 
-        # Round-4 V4: Two-way bootstrap CI resampling BOTH seeds and template slots
+        # Round-4 V4 & Round-8 B5: Two-way bootstrap CI using the EXACT SAME shared record_abstains rule!
         slot_keys = sorted(slot_diffs.keys())
         if seeds and slot_keys:
             by_seed_slot: dict[tuple[int, tuple[str, int]], list[float]] = defaultdict(list)
             for r in h_m:
-                no_cand = r.get("best_candidate") is None
-                forced_tie = bool(r.get("forced_tie_abstain", False))
-                ab_h = no_cand or forced_tie or (float(r["final_total_entropy"]) > t_h)
-                ab_eu = no_cand or forced_tie or (float(r["final_epistemic"]) > t_eu)
+                ab_h = record_abstains(r, "final_total_entropy", t_h)
+                ab_eu = record_abstains(r, "final_epistemic", t_eu)
                 is_unans = is_record_unanswerable(r)
                 ok_h = ab_h if is_unans else ((not ab_h) and bool(r.get("candidate_matches_gold", False)))
                 ok_eu = ab_eu if is_unans else ((not ab_eu) and bool(r.get("candidate_matches_gold", False)))
@@ -332,6 +328,22 @@ def compute_eu_vs_h_ablation(
                 rule_correct += int(can_ans and bool(r.get("candidate_matches_gold", False)))
         held_acc_rule = float(rule_correct / len(h_m)) if h_m else 0.0
 
+        # Round-8 B8: Within-policy AURC(EU) vs AURC(H) with seed-cluster bootstrap CI
+        aurc_eu_within = compute_risk_coverage_aurc(h_m, "final_epistemic")["aurc"]
+        aurc_h_within = compute_risk_coverage_aurc(h_m, "final_total_entropy")["aurc"]
+        if seeds:
+            aurc_boots = np.empty(500, dtype=float)
+            for b in range(500):
+                b_recs = [r for si in rng.integers(0, len(seeds), size=len(seeds)) for r in per_seed[seeds[int(si)]]]
+                aurc_boots[b] = (
+                    compute_risk_coverage_aurc(b_recs, "final_total_entropy")["aurc"]
+                    - compute_risk_coverage_aurc(b_recs, "final_epistemic")["aurc"]
+                )
+            aurc_ci_lo = float(np.quantile(aurc_boots, 0.025))
+            aurc_ci_hi = float(np.quantile(aurc_boots, 0.975))
+        else:
+            aurc_ci_lo, aurc_ci_hi = 0.0, 0.0
+
         out[m] = {
             "dev_threshold_h": t_h,
             "dev_acc_h": dev_acc_h,
@@ -342,6 +354,11 @@ def compute_eu_vs_h_ablation(
             "heldout_acc_rule_only": held_acc_rule,
             "heldout_diff_eu_minus_h": float(held_acc_eu - held_acc_h),
             "heldout_diff_eu_minus_rule": float(held_acc_eu - held_acc_rule),
+            "within_aurc_eu": float(aurc_eu_within),
+            "within_aurc_h": float(aurc_h_within),
+            "within_aurc_h_minus_eu": float(aurc_h_within - aurc_eu_within),
+            "within_aurc_ci_low": aurc_ci_lo,
+            "within_aurc_ci_high": aurc_ci_hi,
             "diff_ci_low": ci_lo,
             "diff_ci_high": ci_hi,
             "diff_ci_low_two_way": ci_lo_2w,

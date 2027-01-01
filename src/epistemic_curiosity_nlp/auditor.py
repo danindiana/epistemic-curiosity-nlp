@@ -37,9 +37,13 @@ _PROVISIONAL_RE = re.compile(
     r"carries\s+over\s+an?\s+old)\b",
     re.IGNORECASE,
 )
-# Round-7 A1: Sentence-level epistemic status relation cues (never applied document-wide!).
-# Guarded against negation/conditionals so "This value has not been retracted",
-# "No sheet supersedes this one", or "If this reading is retracted..." never fire.
+# Round-7 A1 & Round-8 B1: Sentence-level epistemic status relation cues (never applied document-wide!).
+# Guarded against negation/conditionals (while excluding calendar month 'May') so
+# "This value has not been retracted", "No sheet supersedes this one", or "superseded in May 2024" work cleanly.
+_MONTH_MAY_RE = re.compile(
+    r"(?<=\bin\s)May\b|(?<=\bof\s)May\b|(?<=\bsince\s)May\b|(?<=\bfrom\s)May\b|"
+    r"(?<=\bduring\s)May\b|\bMay(?=\s+\d)|(?<=\d\s)May\b"
+)
 _STATUS_NEG_OR_COND_RE = re.compile(
     r"\b(?:not|never|no|neither|nor|hardly|scarcely|rarely|"
     r"if|unless|whether|until|would|should|could|might|may)\b|n't\b",
@@ -70,7 +74,7 @@ _SELF_DEPRECATED_DEMO_RE = re.compile(
 _SELF_RETRACT_ACTIVE_RE = re.compile(
     rf"^\s*(?:we|the\s+authors?|the\s+team|the\s+lab|the\s+editors?)\s+"
     rf"(?:(?:have|had)\s+)?(?:retract(?:ed|s)?|withdr(?:ew|awn|aw|aws)|invalidat(?:ed|es?))\s+"
-    rf"(?:this|that|the)\s+(?:[a-z]+\s+){{0,2}}?{_DEPRECATION_OBJECT_NOUNS}\b",
+    rf"(?:(?:this|that|these|those)\s+(?:[a-z]+\s+){{0,2}}?|the\s+(?:above|present|current)\s+){_DEPRECATION_OBJECT_NOUNS}\b",
     re.IGNORECASE,
 )
 _SUPERSEDES_THIS_RE = re.compile(
@@ -536,14 +540,19 @@ _GENERIC_SECTION_HEADINGS: frozenset[str] = frozenset(
 
 
 def _is_code_or_non_entity(tok: str) -> bool:
-    """Reject standard/interface/percentile/quarter/room codes (e.g. ISO9001, USB4, P99, Q3, B12)
-    so they are never mistaken for system entities (Round-7 A3/A10).
+    """Reject standard/interface/percentile/quarter codes (ISO9001, ANSI404, USB4, PCI5, P99, Q3)
+    while preserving hardware/accelerator names like H100, A100, RTX4090 (Round-8 B10).
     """
-    return bool(re.fullmatch(r"[A-Z]{1,4}\d{1,5}(?:[.-]\d+)?", tok))
+    return bool(
+        re.fullmatch(
+            r"(?:[QP]\d{1,3}|(?:ISO|IEEE|RFC|ANSI|IEC|DIN|MIL|USB|PCI|PCIe|DDR|HTTP|HTTPS|TCP|UDP|SHA|AES|UTF|TLS|SSL)\d+[A-Za-z0-9.-]*)",
+            tok,
+        )
+    )
 
 
 _FUTURE_DATE_PREFIX_RE = re.compile(
-    r"\b(?:due|next|scheduled|planned|upcoming|expires?|until|by|before|target(?:ed)?)\b[^.;]{0,32}$",
+    r"(?:\b(?:due|next|scheduled|planned|upcoming|expires?|until|before|target(?:ed)?)\b[^.;]{0,32}$|\bby\s*$)",
     re.IGNORECASE,
 )
 _PUB_DATE_PREFIX_RE = re.compile(
@@ -976,26 +985,29 @@ def _extract_entities_clean(text: str) -> list[str]:
 
 def _classify_link_direction(prefix: str, between: str, e1: str, e2: str) -> tuple[str, str, bool]:
     """Determine grammatical dependency direction ``(user, component, is_directed)`` for a
-    two-entity clause using English prepositional & voice structure (Round-7 A3).
+    two-entity clause using English prepositional & voice structure (Round-7 A3, Round-8 B3/B6).
     """
     b_low = between.strip().lower()
     p_low = prefix.strip().lower()
 
     # 1. Leading locative/beneficiary preposition directly before e1:
-    #    "Inside <User>, <Comp> provides...", "Beneath <User>, <Comp> coordinates...",
-    #    "The subsystem for <User> is <Comp>." -> User = e1, Comp = e2!
+    #    "Inside <User>, <Comp> ...", "Beneath <User>, <Comp> ...",
+    #    "The unit for <User> is <Comp>." -> User = e1, Comp = e2!
     if re.search(r"\b(?:inside|in|within|beneath|under|behind|for)\s*$", p_low):
         return e1, e2, True
 
     # 2. Passive voice "<e1> is/was/are/were <V-ed> <prep> <e2>":
     passive_m = re.search(
         r"\b(?:is|was|are|were|be|been)\s+(?:(?:not|no\s+longer|never)\s+)?([a-z]{3,}(?:ed|en|t))\s+"
-        r"(?:[a-z]+\s+){0,2}?(by|on|onto|atop|to|into|through|over|under|beneath|behind)\s*$",
+        r"(?:[a-z]+\s+){0,2}?(by|on|onto|atop|to|into|through|over|under|beneath|behind|in|inside|within)\s*$",
         b_low,
     )
     if passive_m is not None:
         participle = passive_m.group(1)
         prep = passive_m.group(2)
+        if prep in {"in", "inside", "within"}:
+            # "<Comp> is embedded/deployed/installed/used in <User>" -> User = e2, Comp = e1
+            return e2, e1, True
         if prep == "by" and participle in {
             "used",
             "utilized",
@@ -1011,18 +1023,18 @@ def _classify_link_direction(prefix: str, between: str, e1: str, e2: str) -> tup
         }:
             # "<Comp> is used by <User>" -> User = e2, Comp = e1
             return e2, e1, True
-        # "<User> is powered by / hosted atop / connected to <Comp>" -> User = e1, Comp = e2
+        # "<User> is connected to / mounted on / built on <Comp>" -> User = e1, Comp = e2
         return e1, e2, True
 
-    # 3. Trailing beneficiary / genitive preposition directly before e2:
-    #    "<Comp> serves as the backbone for <User>", "<Comp> supplies ... for <User>",
-    #    "<Comp> acts as the backend of <User>" -> User = e2, Comp = e1!
-    if re.search(r"\b(?:for|of)\s*$", b_low):
+    # 3. Trailing beneficiary / genitive / container preposition directly before e2:
+    #    "<Comp> works for <User>", "<Comp> acts as the unit of <User>",
+    #    "<Comp> runs inside <User>" -> User = e2, Comp = e1!
+    if re.search(r"\b(?:for|of|in|inside|within)\s*$", b_low):
         return e2, e1, True
 
     # 4. Trailing substrate / target preposition directly before e2:
-    #    "<User> delegates ... to <Comp>", "<User> routes ... through <Comp>",
-    #    "Workloads in <User> execute on <Comp>", "<User> sits on <Comp>" -> User = e1, Comp = e2!
+    #    "<User> connects to <Comp>", "<User> runs on <Comp>",
+    #    "<User> sits on <Comp>" -> User = e1, Comp = e2!
     if re.search(r"\b(?:on|onto|atop|to|into|through|over|under|beneath|behind)\s*$", b_low):
         return e1, e2, True
 
@@ -1051,7 +1063,24 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
         if len(attrs) == 1:
             if _is_non_reading_clause(stripped):
                 return None
+            # Round-8 G11: Reject modal/expectation/target value assertions ("should reach latency of 5 ms",
+            # "Latency target for X: 5 ms")
+            if re.search(
+                r"\b(?:should|would|could|might)\s+(?:be|reach|hit|achieve|stay|remain)\b|"
+                r"\b(?:expected|projected)\s+to\s+(?:be|reach|hit|achieve)\b|"
+                r"\b(?:latency|throughput|accuracy|power|memory|bandwidth)\s+target\b",
+                stripped,
+                re.IGNORECASE,
+            ):
+                return None
             pred = attrs[0]
+            # Round-8 B10: Preserve physical sub-mode qualifiers (e.g. 'idle power' -> 'idle_power')
+            qm = re.search(
+                rf"\b(idle|standby|sleep|peak|burst|tail|median|p50|p95|p99)\s+{re.escape(pred)}\b",
+                stripped,
+                re.IGNORECASE,
+            )
+            eff_pred = f"{qm.group(1).lower()}_{pred}" if qm is not None else pred
             # Z7: Handle "12 ± 3 ms" -> central value "12 ms" (never "3 ms")
             tol_m = _TOLERANCE_RE.search(stripped)
             if tol_m is not None:
@@ -1060,7 +1089,7 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
                 c_val = tol_m.group("center")
                 u_val = tol_m.group("unit")
                 val = f"{c_val}{u_val}" if u_val == "%" else f"{c_val} {u_val}"
-                return (entities[0], pred, val, False)
+                return (entities[0], eff_pred, val, False)
             dev_unit_map = _learn_dev_metric_unit_map()
             allowed_units = dev_unit_map.get(pred)
             if pred != "year":
@@ -1076,7 +1105,7 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
                         cleaned_meas_clause, chosen.start()
                     ):
                         return None
-                    return (entities[0], pred, _format_measure_match(chosen), False)
+                    return (entities[0], eff_pred, _format_measure_match(chosen), False)
             else:
                 yr_matches = list(_YEAR_VAL_RE.finditer(stripped))
                 chosen = _select_best_measure_match(
@@ -1103,13 +1132,26 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
         between = stripped[i1 + len(e1) : i2].strip()
         if not between:
             return None
-        # Round-7 A3: Reject modal/hypothetical/historical, non-dependency prepositions,
-        # succession/comparison/co-location verbs, and passive non-dependency clauses!
-        if _NON_DEP_MODAL_OR_PAST_RE.search(stripped):
+        # Round-8 B6: Ignore calendar month 'May' and comma-delimited asides before checking non-dep guards!
+        if _NON_DEP_MODAL_OR_PAST_RE.search(_MONTH_MAY_RE.sub("", stripped)):
             return None
-        if _NON_DEP_PREP_END_RE.search(between):
+        between_no_aside = re.sub(r"^,\s*[^,]+,\s*", " ", between).strip()
+        # Allow explicit technical coupling verbs with 'with' (e.g. 'integrates with', 'connects with')
+        if _NON_DEP_PREP_END_RE.search(between_no_aside) and not re.search(
+            r"\b(?:integrat|connect|link|interfac|communicat|coupl|interoperat|bind|bound)[a-z]*\s+(?:[a-z]+\s+){0,2}?with\s*$",
+            between_no_aside,
+            re.IGNORECASE,
+        ):
             return None
-        if _NON_DEP_VERB_RE.search(between):
+        if _NON_DEP_VERB_RE.search(between_no_aside):
+            return None
+        # Round-8 B6: Reject copular predicate-nominal/comparative 'to'/'of' ("is an alternative to",
+        # "is the successor to", "is similar to", "was preferred to", "lost to")
+        if re.search(
+            r"\b(?:(?:is|was|are|were)\s+(?:an?\s+|the\s+)?(?!connected|linked|attached|mounted|bound|tied|wired|coupled|moved|migrated|ported|assigned|routed|mapped|delegated|allocated|dedicated|hosted|backed|built|powered|embedded|deployed|installed|used|integrated)[a-z]+|lost|compares?)\s+(?:to|of)\s*$",
+            between_no_aside,
+            re.IGNORECASE,
+        ):
             return None
         # Reject pure noun-phrase coordination or empty-verb administrative pair listings
         if re.fullmatch(
@@ -1119,28 +1161,28 @@ def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str, bool] | 
         ):
             return None
         # Reject bare punctuation separation unless a leading locative/beneficiary preposition
-        # introduces a full clause after e2 ("Inside R, B provides..." / "Beneath R, B coordinates...")
+        # introduces a full clause after e2 ("Inside R, B ..." / "Beneath R, B ...")
         if re.fullmatch(r"[,;:/\-\u2013\u2014\s]+", between) and not re.search(
             r"\b(?:inside|in|within|beneath|under|behind|for)\s*$",
             prefix.strip().lower(),
         ):
             return None
-        # Reject passive clauses whose preposition before e2 is NOT an agent/substrate preposition
-        if re.search(r"\b(?:is|was|are|were|been)\s+[a-z]{3,}(?:ed|en|t)\b", between, re.IGNORECASE) and not re.search(
-            r"\b(?:by|on|onto|atop|to|into|through|over|under|beneath|behind|for|of)\s*$",
-            between,
+        # Reject passive clauses whose preposition before e2 is NOT an agent/substrate/container preposition
+        if re.search(r"\b(?:is|was|are|were|been)\s+[a-z]{3,}(?:ed|en|t)\b", between_no_aside, re.IGNORECASE) and not re.search(
+            r"\b(?:by|on|onto|atop|to|into|through|over|under|beneath|behind|for|of|in|inside|within)\s*$",
+            between_no_aside,
             re.IGNORECASE,
         ):
             return None
         # Reject spatial posture verbs ("sits ... as/from/in") unless substrate ("sits on/atop/under/beneath/behind")
-        if re.search(r"\b(?:sits?|sat|stands?|stood|lies?|lay)\b", between, re.IGNORECASE) and not re.search(
+        if re.search(r"\b(?:sits?|sat|stands?|stood|lies?|lay)\b", between_no_aside, re.IGNORECASE) and not re.search(
             r"\b(?:sits?|sat|stands?|stood)\s+(?:on|onto|atop|under|beneath|behind)\b",
-            between,
+            between_no_aside,
             re.IGNORECASE,
         ):
             return None
 
-        subj_ent, obj_ent, is_directed = _classify_link_direction(prefix, between, e1, e2)
+        subj_ent, obj_ent, is_directed = _classify_link_direction(prefix, between_no_aside, e1, e2)
         return (subj_ent, "linked_to", obj_ent, is_directed)
 
     return None
@@ -1200,11 +1242,14 @@ def _preprocess_document_segments(text: str) -> list[str]:
 
 
 def _link_clause_polarity(clause: str, entity2: str) -> tuple[float, bool]:
-    """Evaluate negation strictly within the link clause (before ``entity2``) and detect
-    trailing scoped qualifiers such as 'in the visitor demo room' (Round-6 Z1/Y5).
+    """Evaluate negation strictly within the link clause up to the LATER of the two entities
+    (Round-8 B6: fixes component-first sentences like 'B ... for R, and the setup does not ...').
     """
     e2_pos = clause.find(entity2)
-    scope_prefix = clause[:e2_pos] if e2_pos > 0 else clause
+    other_positions = [clause.find(e) for e in _extract_entities_clean(clause) if e != entity2]
+    all_pos = [p for p in [e2_pos, *other_positions] if p >= 0]
+    end = max(all_pos) if all_pos else len(clause)
+    scope_prefix = clause[:end] if end > 0 else clause
     if _NON_LINK_NEG_GUARD_RE.search(scope_prefix):
         return 1.0, False
     neg_m = _NEGATION_RE.search(scope_prefix)
@@ -1212,9 +1257,49 @@ def _link_clause_polarity(clause: str, entity2: str) -> tuple[float, bool]:
         return -1.0, False
     if neg_m is None:
         return 1.0, False
-    tail = clause[e2_pos + len(entity2) :] if e2_pos >= 0 else ""
+    tail = clause[end + len(entity2) :] if e2_pos >= 0 else ""
     is_scoped = bool(_SCOPED_QUALIFIER_RE.search(tail))
     return -1.0, is_scoped
+
+
+def _value_clause_is_negated(clause: str) -> bool:
+    """Scope value negation strictly to the sub-clause containing the measurement (Round-8 B7).
+
+    Ignores unrelated negation in semicolon-separated prior clauses or subordinate
+    'while/whereas/although/though/when/because/even if' clauses before or after the reading.
+    """
+    # Isolate semicolon-separated sub-clause containing the reading (handles "X could not be stopped; it reported ...")
+    sub = clause
+    if ";" in clause:
+        parts = [p.strip() for p in clause.split(";") if p.strip()]
+        meas_parts = [p for p in parts if _MEASURE_WITH_UNIT_RE.search(p) or _KNOWN_ATTR_RE.search(p)]
+        if meas_parts:
+            sub = meas_parts[-1]
+
+    # Strip trailing subordinate clause after the measurement
+    digits = [m.end() for m in re.finditer(r"\d", sub)]
+    if digits:
+        sub_after = re.search(
+            r"\b(?:while|whereas|although|though|because|when|even\s+if)\b",
+            sub[digits[-1] :],
+            re.IGNORECASE,
+        )
+        if sub_after is not None:
+            sub = sub[: digits[-1] + sub_after.start()]
+        # Strip leading subordinate clause BEFORE the measurement ("The fan was not running when X reported 12 ms")
+        first_d = next(re.finditer(r"\d", sub)).start()
+        sub_before = re.search(
+            r"\b(?:while|whereas|although|though|when)\b",
+            sub[:first_d],
+            re.IGNORECASE,
+        )
+        if sub_before is not None and sub_before.start() > 0:
+            # Keep only the main clause AFTER "when/while/although" if it contains the reading
+            cand_tail = sub[sub_before.end() :].strip()
+            if _MEASURE_WITH_UNIT_RE.search(cand_tail) or _KNOWN_ATTR_RE.search(cand_tail):
+                sub = cand_tail
+
+    return bool(_NEGATION_RE.search(sub)) and not bool(_NON_LINK_NEG_GUARD_RE.search(sub))
 
 
 def _is_scalar_table_cell(val: str) -> bool:
@@ -1359,6 +1444,15 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     "node",
                     "device",
                     "host",
+                    "chip",
+                    "gpu",
+                    "cpu",
+                    "server",
+                    "module",
+                    "unit",
+                    "board",
+                    "engine",
+                    "subsystem",
                 }
                 metric_col_headers = {
                     "metric",
@@ -1385,11 +1479,20 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     continue
 
                 if table_headers_low and table_headers_low[0] in entity_col_headers:
-                    # Layout 2: | system | latency | power | ... |
+                    # Layout 2: | system/chip | latency (ms) | power (W) | ... |
                     row_subj = _clean_subject_surface(cells[0])
-                    for col_i in range(1, min(len(cells), len(table_headers_low))):
-                        pred_raw = table_headers_low[col_i]
+                    for col_i in range(1, min(len(cells), len(table_headers_raw))):
+                        hdr_raw = table_headers_raw[col_i].strip()
+                        unit_in_hdr = ""
+                        hdr_u_m = re.match(r"^(.+?)\s*\(([^()]{1,12})\)\s*$", hdr_raw)
+                        if hdr_u_m is not None:
+                            pred_raw = hdr_u_m.group(1).strip()
+                            unit_in_hdr = hdr_u_m.group(2).strip()
+                        else:
+                            pred_raw = hdr_raw
                         val_raw = _clean_value_surface(cells[col_i])
+                        if unit_in_hdr and val_raw and re.fullmatch(r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?", val_raw):
+                            val_raw = f"{val_raw}{unit_in_hdr}" if unit_in_hdr == "%" else f"{val_raw} {unit_in_hdr}"
                         if (
                             pred_raw
                             and val_raw
@@ -1461,9 +1564,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         if not main_clause:
             continue
 
-        is_negated = bool(_NEGATION_RE.search(main_clause)) and not bool(
-            _NON_LINK_NEG_GUARD_RE.search(main_clause)
-        )
+        is_negated = _value_clause_is_negated(main_clause)
         polarity = -1.0 if is_negated else 1.0
 
         other_text_low = " ".join(
@@ -1479,9 +1580,23 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         if bullet_match:
             pred_raw = bullet_match.group(1).strip()
             val_raw = _clean_value_surface(bullet_match.group(2))
+            # Round-8 B12: Strip parenthetical historical notes '(was 90 ms)' and extract clean scalar reading
+            val_clean_b = re.sub(r"\(\s*(?:was|formerly|previously)\b[^)]*\)", " ", val_raw, flags=re.IGNORECASE).strip()
+            if val_clean_b:
+                val_raw = val_clean_b
             if pred_raw and val_raw and not _is_non_reading_clause(val_raw):
-                m_b = _MEASURE_WITH_UNIT_RE.search(val_raw)
-                if m_b is None or not _has_local_non_reading_modifier(val_raw, m_b.start()):
+                ms_b = list(_MEASURE_WITH_UNIT_RE.finditer(val_raw))
+                if len(ms_b) == 1:
+                    if not _has_local_non_reading_modifier(val_raw, ms_b[0].start()):
+                        _add_claim(
+                            seg_idx,
+                            seg,
+                            current_subject,
+                            _normalize_predicate(pred_raw),
+                            _format_measure_match(ms_b[0]),
+                            polarity,
+                        )
+                elif len(ms_b) == 0:
                     _add_claim(
                         seg_idx,
                         seg,
@@ -1525,9 +1640,9 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             pred_norm = _normalize_predicate(pred_raw)
             val_surface = _clean_value_surface(val_raw)
 
-            # Z9 & A3: Structured dependency links (always directed User -> Component!)
+            # Z9, A3, B6: Structured dependency links (always directed User -> Component!)
             if pred_norm in _LINK_PREDICATES:
-                if _NON_DEP_MODAL_OR_PAST_RE.search(clause_no_dot):
+                if _NON_DEP_MODAL_OR_PAST_RE.search(_MONTH_MAY_RE.sub("", clause_no_dot)):
                     matched_structured = True
                     break
                 obj_head = re.split(
@@ -1560,9 +1675,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     )
                 break
 
-            # Round-7 F4/A3: Non-metric entity-to-entity structured links!
-            # Handles "<User>'s <role> is <Comp>", "The <role> of <User> is <Comp>",
-            # "<User> <role>: <Comp>" -> directed link User -> Comp!
+            # Round-7 F4/A3 & Round-8 B6: Non-metric entity-to-entity structured links!
             if (
                 mode in {"pred_of_subj", "subj_pred_val", "subj_pred_val_colon"}
                 and pred_norm not in _DEV_METRIC_UNIT_MAP
@@ -1571,9 +1684,9 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 val_ents = _extract_entities_clean(val_surface)
                 subj_ents = _extract_entities_clean(subj_surface)
                 if len(val_ents) == 1 and subj_ents and val_ents[0] != subj_ents[0]:
-                    if _NON_DEP_MODAL_OR_PAST_RE.search(clause_no_dot) or _NON_DEP_VERB_RE.search(
-                        clause_no_dot
-                    ):
+                    if _NON_DEP_MODAL_OR_PAST_RE.search(
+                        _MONTH_MAY_RE.sub("", clause_no_dot)
+                    ) or _NON_DEP_VERB_RE.search(clause_no_dot):
                         matched_structured = True
                         break
                     link_pol, link_scoped = _link_clause_polarity(clause_no_dot, val_ents[0])
@@ -1591,9 +1704,17 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                     matched_structured = True
                     break
 
-            # W4, Z7, A10: Reject ranges/bounds/expectations locally and handle transitions & tolerances
+            # W4, Z7, A10, B10: Reject ranges/bounds/expectations/targets locally and handle transitions & tolerances
             if mode in {"pred_of_subj", "subj_pred_val", "subj_pred_val_colon"}:
-                if _is_non_reading_clause(main_clause):
+                if _is_non_reading_clause(main_clause) or pred_norm.endswith("_target") or pred_norm == "target":
+                    matched_structured = True
+                    break
+                if re.search(
+                    r"\b(?:should|would|could|might)\s+(?:be|reach|hit|achieve|stay|remain)\b|"
+                    r"\b(?:expected|projected)\s+to\s+(?:be|reach|hit|achieve)\b",
+                    main_clause,
+                    re.IGNORECASE,
+                ):
                     matched_structured = True
                     break
                 tol_m = _TOLERANCE_RE.search(val_surface)
@@ -1788,16 +1909,33 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 if extracted[ci][1].polarity > 0.0:
                     auth_idxs.add(ci)
 
-        status_neg_or_cond = bool(_STATUS_NEG_OR_COND_RE.search(seg))
+        status_neg_or_cond = bool(_STATUS_NEG_OR_COND_RE.search(_MONTH_MAY_RE.sub("", seg)))
 
-        # 2. Self-deprecation / retraction / external supersession of THIS page/reading
+        # 2. Self-deprecation / retraction / external supersession of THIS page/reading (Round-8 B1)
         if not status_neg_or_cond:
             is_demo_dep = bool(_SELF_DEPRECATED_DEMO_RE.search(seg))
             is_active_retract = bool(_SELF_RETRACT_ACTIVE_RE.search(seg))
             is_ext_supersedes_this = bool(_SUPERSEDES_THIS_RE.search(seg))
-            is_explicit_passive_dep = bool(_PASSIVE_SUPERSEDED_ANY_RE.search(seg)) and (
-                bool(_extract_entities_clean(seg))
-                or bool(_extract_non_date_measurements(seg, allow_bare_years=False))
+            dep_m = _PASSIVE_SUPERSEDED_ANY_RE.search(seg)
+            dep_subj = seg[: dep_m.start()].strip() if dep_m is not None else ""
+            dep_tail = seg[dep_m.end() :].strip() if dep_m is not None else ""
+            is_explicit_passive_dep = (
+                dep_m is not None
+                and (
+                    bool(re.search(rf"\b{_DEPRECATION_OBJECT_NOUNS}\s*$", dep_subj, re.IGNORECASE))
+                    or bool(_extract_non_date_measurements(dep_subj, allow_bare_years=False))
+                )
+                and not bool(
+                    re.search(
+                        r"\b(?:earlier|previous|prior|older|old|former|all\s+other)\b",
+                        dep_subj,
+                        re.IGNORECASE,
+                    )
+                )
+                and (
+                    bool(_extract_entities_clean(dep_subj))
+                    or bool(_extract_non_date_measurements(dep_subj, allow_bare_years=False))
+                )
             )
 
             if is_demo_dep or is_active_retract or is_ext_supersedes_this:
@@ -1807,15 +1945,26 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 dep_idxs.update(targets)
                 continue
             if is_explicit_passive_dep:
-                # Attach ONLY to prior/same-segment claims whose entity or value matches!
-                # Never deprecates a later Erratum claim on the same page.
+                # Attach ONLY to prior/same-segment claims matching dep_subj!
+                # Also handle "The 90 ms reading was superseded by the 12 ms reading": if dep_tail
+                # names a replacement value present in THIS doc, mark that replacement superseding!
                 targets = _matching_claim_idxs(
-                    seg, seg_idx, allow_preceding_demo=False, only_prior_or_same=True
+                    dep_subj, seg_idx, allow_preceding_demo=False, only_prior_or_same=True
                 )
                 own_in_seg = set(_claims_in_seg(seg_idx))
                 if own_in_seg and len(targets) == len(own_in_seg):
                     targets = []
                 dep_idxs.update(targets)
+                if re.match(r"^by\b", dep_tail, re.IGNORECASE):
+                    rep_vals = set(_extract_non_date_measurements(dep_tail, allow_bare_years=False))
+                    if rep_vals:
+                        for ci, (_, c_obj) in enumerate(extracted):
+                            if (
+                                ci not in dep_idxs
+                                and c_obj.polarity > 0.0
+                                and _normalize_value(c_obj.value) in rep_vals
+                            ):
+                                sup_idxs.add(ci)
                 continue
 
             # 3. Active supersession ("This supersedes the earlier figures" / "A follow-up superseded ...")
@@ -2111,7 +2260,7 @@ class SheafConsistencyAuditor:
              - Recency (``+1.0`` ONLY when ``prefer_latest=True``, both candidates are non-copy,
                and both have observed dates; missing dates are never treated as older!)
           3. A candidate wins iff it strictly dominates every rival with margin >= 0.55;
-             otherwise returns ``[]`` so the contradiction stays unresolved and triggers abstention.
+             otherwise returns ``[]`` so the contradiction remains open and triggers abstention.
         """
         affirmative = [c for c in group if c.polarity > 0.0]
         if not affirmative:
@@ -2710,23 +2859,36 @@ def _chunk_text_words(text: str, chunk_words: int) -> list[str]:
     chunks: list[str] = []
     buf: list[str] = []
     buf_words = 0
+    active_heading = ""
+
+    def _update_heading(block: str) -> None:
+        nonlocal active_heading
+        for ln in block.splitlines():
+            if _MD_HEADING_RE.match(ln.strip()):
+                active_heading = ln.strip()
+
+    def _flush_buf() -> None:
+        nonlocal buf, buf_words
+        if buf:
+            chunks.append("\n\n".join(buf))
+            buf = []
+            buf_words = 0
 
     for para in paragraphs:
+        starts_heading = bool(_MD_HEADING_RE.match(para.splitlines()[0].strip()))
         p_words = para.split()
         if len(p_words) > chunk_words:
-            if buf:
-                chunks.append("\n\n".join(buf))
-                buf = []
-                buf_words = 0
-            # Z11: Preserve line breaks (e.g. 70-item Markdown bullet lists) when splitting a long block
+            _flush_buf()
+            # Z11 & B12: Preserve line breaks and nearest heading when splitting a long block
             lines = [ln for ln in para.splitlines() if ln.strip()]
             if len(lines) > 1:
-                cur_heading = ""
+                cur_heading = active_heading
                 line_buf: list[str] = []
                 line_wc = 0
                 for ln in lines:
                     if _MD_HEADING_RE.match(ln.strip()):
                         cur_heading = ln.strip()
+                        active_heading = cur_heading
                     lw = len(ln.split())
                     if line_buf and line_wc + lw > chunk_words:
                         chunks.append("\n".join(line_buf))
@@ -2739,7 +2901,10 @@ def _chunk_text_words(text: str, chunk_words: int) -> list[str]:
                             line_wc = 0
                         w_toks = ln.split()
                         for start in range(0, len(w_toks), chunk_words):
-                            chunks.append(" ".join(w_toks[start : start + chunk_words]))
+                            chunk_s = " ".join(w_toks[start : start + chunk_words])
+                            if cur_heading and not chunk_s.startswith("#"):
+                                chunk_s = f"{cur_heading}\n{chunk_s}"
+                            chunks.append(chunk_s)
                     else:
                         line_buf.append(ln)
                         line_wc += lw
@@ -2747,17 +2912,27 @@ def _chunk_text_words(text: str, chunk_words: int) -> list[str]:
                     chunks.append("\n".join(line_buf))
             else:
                 for start in range(0, len(p_words), chunk_words):
-                    chunks.append(" ".join(p_words[start : start + chunk_words]))
+                    chunk_s = " ".join(p_words[start : start + chunk_words])
+                    if active_heading and not chunk_s.startswith("#"):
+                        chunk_s = f"{active_heading}\n{chunk_s}"
+                    chunks.append(chunk_s)
         elif buf_words + len(p_words) > chunk_words:
-            chunks.append("\n\n".join(buf))
-            buf = [para]
-            buf_words = len(p_words)
+            _flush_buf()
+            if active_heading and not starts_heading:
+                buf = [active_heading, para]
+                buf_words = len(active_heading.split()) + len(p_words)
+            else:
+                buf = [para]
+                buf_words = len(p_words)
         else:
+            if not buf and active_heading and not starts_heading:
+                buf.append(active_heading)
+                buf_words += len(active_heading.split())
             buf.append(para)
             buf_words += len(p_words)
+        _update_heading(para)
 
-    if buf:
-        chunks.append("\n\n".join(buf))
+    _flush_buf()
     return chunks
 
 

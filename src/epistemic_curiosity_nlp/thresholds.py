@@ -133,20 +133,25 @@ def is_record_unanswerable(record: dict[str, Any]) -> bool:
     )
 
 
+def record_abstains(record: dict[str, Any], score_key: str, threshold: float) -> bool:
+    """Single canonical abstention predicate shared by scorer, tuner, Table 2, and bootstrap CIs (Round-8 B5)."""
+    no_cand = record.get("best_candidate") is None
+    forced_tie = bool(record.get("forced_tie_abstain", False))
+    has_conflict = bool(record.get("has_unresolved_conflict", False))
+    return bool(no_cand or forced_tie or has_conflict or (float(record[score_key]) > threshold))
+
+
 def evaluate_posthoc_gate(
     records: list[dict[str, Any]],
     score_key: str,
     threshold: float,
 ) -> float:
-    """Compute calibrated accuracy when abstaining iff ``best_candidate is None or forced_tie_abstain or score > threshold``."""
+    """Compute calibrated accuracy under the shared ``record_abstains`` predicate."""
     if not records:
         return 0.0
     hits = 0
     for r in records:
-        no_cand = r.get("best_candidate") is None
-        forced_tie = bool(r.get("forced_tie_abstain", False))
-        has_conflict = bool(r.get("has_unresolved_conflict", False))
-        abstain = no_cand or forced_tie or has_conflict or (float(r[score_key]) > threshold)
+        abstain = record_abstains(r, score_key, threshold)
         is_unans = is_record_unanswerable(r)
         if is_unans:
             if abstain:

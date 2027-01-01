@@ -80,8 +80,8 @@ def render_all_tables(repo_root: pathlib.Path) -> dict[str, str]:
         ),
     )
     t1_lines = [
-        "| Policy | $B = 180$ tok | $B = 260$ tok | $B = 350$ tok | $B = 1200$ (Held-Out) | **Held-Out 2 (Family C)** | Dev ($B=1200$) | Wrong All (HO / HO2) | AURC (HO / HO2) ↓ |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Policy | $B = 180$ tok | $B = 260$ tok | $B = 350$ tok | $B = 1200$ (Held-Out) | **Held-Out 2 (Family C)** | Dev ($B=1200$) | Wrong All (HO / HO2) | Net $C-W$ (HO / HO2) | AURC (HO / HO2) ↓ |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for m in methods_sorted:
         ho = summary["heldout"]["overall_by_method"][m]
@@ -91,6 +91,10 @@ def render_all_tables(repo_root: pathlib.Path) -> dict[str, str]:
         b260 = sweep["budgets"]["260"][m]
         b350 = sweep["budgets"]["350"][m]
         tag = METHOD_TAGS.get(m, "")
+        ok_ho = round(ho["calibrated_acc"]["mean"] * 600)
+        ok_ho2 = round(ho2["calibrated_acc"]["mean"] * 600)
+        net_ho = ok_ho - int(ho["n_wrong_answered"])
+        net_ho2 = ok_ho2 - int(ho2["n_wrong_answered"])
         t1_lines.append(
             f"| **`{m}`**{tag}"
             f" | {100.0 * b180['calibrated_acc_mean']:.1f}% / {round(b180['mean_tokens'])}"
@@ -100,6 +104,7 @@ def render_all_tables(repo_root: pathlib.Path) -> dict[str, str]:
             f" | {100.0 * ho2['calibrated_acc']['mean']:.1f}% / {round(ho2['total_tokens_read']['mean'])}"
             f" | {100.0 * dv['calibrated_acc']['mean']:.1f}%"
             f" | {ho['n_wrong_answered']} / {ho2['n_wrong_answered']}"
+            f" | {net_ho:+d} / {net_ho2:+d}"
             f" | {ho['aurc_eu']:.3f} / {ho2['aurc_eu']:.3f} |"
         )
 
@@ -130,8 +135,8 @@ def render_all_tables(repo_root: pathlib.Path) -> dict[str, str]:
     ab_ho = summary["eu_vs_h_ablation"]
     ab_ho2 = summary["eu_vs_h_ablation_heldout2"]
     t2_lines = [
-        "| Policy | Dev-Tuned $H$ (HO) | Dev-Tuned EU (HO) | Rule-Only (HO / HO2) | $\\Delta$ (EU - $H$) [Seed CI] / [2-Way CI] | $H$ wrong / $H$ over-abst / $H$ right | Exact Regime Attribution (HO / HO2 $\\Delta$) |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :--- |",
+        "| Policy | Dev-Tuned $H$ (HO) | Dev-Tuned EU (HO) | Rule-Only (HO / HO2) | $\\Delta$ (EU - $H$) [Seed CI] / [2-Way CI] | Within-Policy AURC EU vs $H$ (HO / HO2) ↓ | $H$ wrong / $H$ over-abst / $H$ right | Exact Regime Attribution (HO / HO2 $\\Delta$) |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
     ]
     for m in (
         "fisher_rao_retrieval_rag",
@@ -144,12 +149,17 @@ def render_all_tables(repo_root: pathlib.Path) -> dict[str, str]:
         x2 = ab_ho2[m]
         eu_reg = ", ".join(f"`{k}`: {v}" for k, v in sorted(x["eu_right_by_regime"].items())) or "none"
         h_reg = ", ".join(f"`{k}`: {v}" for k, v in sorted(x["h_right_by_regime"].items())) or "none"
+        a_eu = x.get("within_aurc_eu", summary["heldout"]["overall_by_method"][m]["aurc_eu"])
+        a_h = x.get("within_aurc_h", a_eu)
+        a_eu2 = x2.get("within_aurc_eu", summary["heldout2"]["overall_by_method"][m]["aurc_eu"])
+        a_h2 = x2.get("within_aurc_h", a_eu2)
         t2_lines.append(
             f"| **`{m}`**"
             f" | {100.0 * x['heldout_acc_h']:.1f}%"
             f" | {100.0 * x['heldout_acc_eu']:.1f}%"
             f" | {100.0 * x.get('heldout_acc_rule_only', 0.0):.1f}% / {100.0 * x2.get('heldout_acc_rule_only', 0.0):.1f}%"
             f" | {100.0 * x['heldout_diff_eu_minus_h']:+.2f} pp `[{100.0 * x['diff_ci_low']:+.2f}, {100.0 * x['diff_ci_high']:+.2f}]` / `[{100.0 * x['diff_ci_low_two_way']:+.2f}, {100.0 * x['diff_ci_high_two_way']:+.2f}]`"
+            f" | {a_eu:.3f} vs {a_h:.3f} / {a_eu2:.3f} vs {a_h2:.3f}"
             f" | `{x['eu_right_h_answers_wrong']} / {x['eu_right_h_over_abstains']} / {x['h_right_eu_wrong']}`"
             f" | EU wins: {eu_reg}; $H$ wins: {h_reg} (HO2: `{100.0 * x2['heldout_diff_eu_minus_h']:+.2f} pp`, seed `[{100.0 * x2['diff_ci_low']:+.2f}, {100.0 * x2['diff_ci_high']:+.2f}]`, 2-way `[{100.0 * x2['diff_ci_low_two_way']:+.2f}, {100.0 * x2['diff_ci_high_two_way']:+.2f}]`) |"
         )
@@ -233,7 +243,9 @@ def _replace_block(text: str, name: str, content: str) -> str:
 
 
 def verify_readme(repo_root: pathlib.Path) -> list[str]:
-    """Check all required JSON files exist and every AUTO table block matches regenerated output byte-for-byte."""
+    """Check all required JSON files (including schema fields), reject duplicate/stray tables,
+    and verify every AUTO table block matches regenerated output byte-for-byte (Round-8 B9).
+    """
     errors: list[str] = []
     readme_path = repo_root / "README.md"
     if not readme_path.exists():
@@ -244,19 +256,44 @@ def verify_readme(repo_root: pathlib.Path) -> list[str]:
     if errors:
         return errors
 
+    # Round-8 B9: Validate non-empty manifest.json & symbolic_verification.json contents!
+    manifest = json.loads((repo_root / "results/manifest.json").read_text(encoding="utf-8"))
+    for req_k in ("protocol_version", "preregistration_sha256", "git", "total_episodes"):
+        if not manifest.get(req_k):
+            errors.append(f"INVALID results/manifest.json: missing or empty key {req_k!r}")
+    sym = json.loads((repo_root / "results/symbolic_verification.json").read_text(encoding="utf-8"))
+    if (
+        not isinstance(sym, list)
+        or len(sym) < 5
+        or not all(isinstance(c, dict) and c.get("passed") is True for c in sym)
+    ):
+        errors.append("INVALID results/symbolic_verification.json: expected list of >= 5 passed checks.")
+    if errors:
+        return errors
+
     readme = readme_path.read_text(encoding="utf-8")
     expected = render_all_tables(repo_root)
+    covered_spans: list[tuple[int, int]] = []
     for name, exp_block in expected.items():
         start = f"<!-- AUTO:{name}:START -->"
         end = f"<!-- AUTO:{name}:END -->"
-        if start not in readme or end not in readme:
-            errors.append(f"MISSING markers for {name} in README.md")
+        n_start = readme.count(start)
+        n_end = readme.count(end)
+        if n_start != 1 or n_end != 1:
+            errors.append(f"INVALID markers for {name}: expected 1 start/end pair, found {n_start}/{n_end}.")
             continue
         i0 = readme.index(start) + len(start)
         i1 = readme.index(end, i0)
+        covered_spans.append((readme.index(start), i1 + len(end)))
         actual = readme[i0:i1].strip("\n")
         if actual != exp_block:
             errors.append(f"MISMATCH in {name}: README block differs from JSON-generated table.")
+
+    # Reject stray markdown table rows immediately adjacent to AUTO:TABLE_*:END markers
+    for _, span_end in covered_spans:
+        after = readme[span_end:].lstrip("\r\n")
+        if after.startswith("|"):
+            errors.append("STRAY Markdown table row found immediately outside an AUTO:TABLE block.")
     return errors
 
 

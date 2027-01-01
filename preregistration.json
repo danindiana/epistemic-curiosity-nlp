@@ -1,15 +1,16 @@
 {
-  "protocol_version": "v0.8.0",
-  "created_utc": "2027-01-01T07:09:53.213013+00:00",
+  "protocol_version": "v0.9.0",
+  "created_utc": "2027-01-01T07:51:28.545113+00:00",
   "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
   "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
   "external_sealed_r6_sha256": "9d2855a3475d85e4cc2466e53cd8977e7b16a219c27ff0306a5564be870e3fe5",
   "external_sealed_r7_sha256": "bcc01e30d4aed7db68f40b3e1f76867d01fbba837ed67a6799365c95815c9e11",
+  "external_sealed_r8_sha256": "0b55d8c116753d5feb99d34ed97a14ea211398d54388c95fa2e6b033b8780d6d",
   "tuning_procedure": "Single unified dev-split optimizer applied identically to every gated policy: on DEV seeds 0..N-1 (budget=1200), choose the median of the threshold plateau on each method's native uncertainty score (METHOD_GATE_SCORE) maximizing dev calibrated accuracy when abstaining iff best_candidate is None or score > t. Frozen before heldout and heldout2.",
   "dev_tuning_archive": "runs_dev_tuning.jsonl.gz",
-  "dev_tuning_archive_bytes": 232945,
-  "dev_tuning_archive_sha256": "281cf5f90a2a6e72ced3b1de104ad0f2302092be7095b594e466d82380fbfe3e",
-  "dev_tuning_jsonl_sha256": "cf35084c816036744882b56f9adfed486f1525cd39417a2dd1b6c5988eed85b0",
+  "dev_tuning_archive_bytes": 230859,
+  "dev_tuning_archive_sha256": "d5ba7dcdd8a5ee277245eafe8d990ce57baf9c48e4e3b4b6dc48b3f9113e7ee3",
+  "dev_tuning_jsonl_sha256": "c259d88433e7082ca4b5556753872b4f8b1610f0d27eda1f376301da1576bea2",
   "seeds_per_split": 30,
   "queries_per_seed": 4,
   "max_steps": 5,
@@ -105,16 +106,16 @@
   ],
   "thresholds": {
     "abstain_thresholds": {
-      "shortest_first_rag": 0.36324,
-      "entropy_only_rag": 1.49896,
-      "mind_uncertainty_rag": 1.27283,
-      "logtoku_dirichlet_rag": 0.38328,
-      "committee_disagreement_rag": 0.37784,
-      "committee_plus_sheaf": 0.37784,
-      "fisher_rao_retrieval_rag": 0.38328,
-      "gehc_nlp_belief_shift": 0.37801,
-      "c_q_no_cost": 0.37465,
-      "c_q_hybrid_curiosity": 0.37465
+      "shortest_first_rag": 0.34631,
+      "entropy_only_rag": 1.27232,
+      "mind_uncertainty_rag": 1.27263,
+      "logtoku_dirichlet_rag": 0.37554,
+      "committee_disagreement_rag": 0.36962,
+      "committee_plus_sheaf": 0.36936,
+      "fisher_rao_retrieval_rag": 0.37554,
+      "gehc_nlp_belief_shift": 0.29032,
+      "c_q_no_cost": 0.32154,
+      "c_q_hybrid_curiosity": 0.32206
     },
     "stop_eu": 0.18,
     "stop_eu_resolved": 0.23,
@@ -130,53 +131,53 @@
   "dev_tuning_diagnostics": {
     "shortest_first_rag": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.36324,
-      "dev_calibrated_acc": 0.29
+      "tuned_threshold": 0.34631,
+      "dev_calibrated_acc": 0.2816666666666667
     },
     "entropy_only_rag": {
       "score_key": "final_total_entropy",
-      "tuned_threshold": 1.49896,
-      "dev_calibrated_acc": 0.9183333333333333
+      "tuned_threshold": 1.27232,
+      "dev_calibrated_acc": 0.895
     },
     "mind_uncertainty_rag": {
       "score_key": "final_total_entropy",
-      "tuned_threshold": 1.27283,
-      "dev_calibrated_acc": 0.8833333333333333
+      "tuned_threshold": 1.27263,
+      "dev_calibrated_acc": 0.87
     },
     "logtoku_dirichlet_rag": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.38328,
-      "dev_calibrated_acc": 0.9116666666666666
+      "tuned_threshold": 0.37554,
+      "dev_calibrated_acc": 0.8883333333333333
     },
     "committee_disagreement_rag": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.37784,
-      "dev_calibrated_acc": 0.87
+      "tuned_threshold": 0.36962,
+      "dev_calibrated_acc": 0.8483333333333334
     },
     "committee_plus_sheaf": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.37784,
-      "dev_calibrated_acc": 0.855
+      "tuned_threshold": 0.36936,
+      "dev_calibrated_acc": 0.8383333333333334
     },
     "fisher_rao_retrieval_rag": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.38328,
-      "dev_calibrated_acc": 0.9183333333333333
+      "tuned_threshold": 0.37554,
+      "dev_calibrated_acc": 0.895
     },
     "gehc_nlp_belief_shift": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.37801,
-      "dev_calibrated_acc": 0.6833333333333333
+      "tuned_threshold": 0.29032,
+      "dev_calibrated_acc": 0.6183333333333333
     },
     "c_q_no_cost": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.37465,
-      "dev_calibrated_acc": 0.69
+      "tuned_threshold": 0.32154,
+      "dev_calibrated_acc": 0.6533333333333333
     },
     "c_q_hybrid_curiosity": {
       "score_key": "final_epistemic",
-      "tuned_threshold": 0.37465,
-      "dev_calibrated_acc": 0.6966666666666667
+      "tuned_threshold": 0.32206,
+      "dev_calibrated_acc": 0.6583333333333333
     }
   },
   "heldout_command": ".venv/bin/python experiments/run_benchmark.py --stage heldout --results-dir results --seeds 30 --queries-per-seed 4 --max-steps 5 --budget 1200 --auditor-budget-fraction 0.45"
