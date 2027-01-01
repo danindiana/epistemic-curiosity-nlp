@@ -145,7 +145,8 @@ def evaluate_posthoc_gate(
     for r in records:
         no_cand = r.get("best_candidate") is None
         forced_tie = bool(r.get("forced_tie_abstain", False))
-        abstain = no_cand or forced_tie or (float(r[score_key]) > threshold)
+        has_conflict = bool(r.get("has_unresolved_conflict", False))
+        abstain = no_cand or forced_tie or has_conflict or (float(r[score_key]) > threshold)
         is_unans = is_record_unanswerable(r)
         if is_unans:
             if abstain:

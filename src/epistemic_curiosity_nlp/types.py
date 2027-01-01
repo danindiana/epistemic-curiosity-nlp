@@ -65,6 +65,7 @@ class ClaimTriple:
     is_deprecated: bool = False  # True if self-referential passive deprecation marks this claim obsolete (Z1)
     is_body_reinforced: bool = False  # Deprecated metadata flag; never used as link-strength label (Z9)
     is_scoped_negation: bool = False  # True if negative link is qualified by a trailing locative/contextual scope (Z1/Y5)
+    is_directed_link: bool = False  # True if syntax determines directed dependency subject -> value (Round-7 A3)
     referenced_values: tuple[str, ...] = ()  # Non-asserted rival values mentioned in same doc (S2a)
 
 
@@ -154,5 +155,7 @@ class EpisodeResult:
     wrong_answered: bool = False
     is_unanswerable: bool = False  # Canonical ground truth: gold_answer is None (Round-6 Z4)
     forced_tie_abstain: bool = False  # Rule-based abstention on observed tied link conflict (Round-6 Z3)
+    has_unresolved_conflict: bool = False  # Rule-based abstention on open unresolved H^1 conflict (Round-7 A4)
+    rule_only_answerable: bool = False  # Pure structural rule: linked value reached, cmp complete, no conflict/tie (Round-7 A4)
     query_metadata: dict[str, Any] = field(default_factory=dict)
     trace: list[dict[str, Any]] = field(default_factory=list)

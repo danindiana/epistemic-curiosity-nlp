@@ -177,7 +177,8 @@ def compute_risk_coverage_aurc(
     for r in records:
         no_cand = r.get("best_candidate") is None
         forced_tie = bool(r.get("forced_tie_abstain", False))
-        unc = float("inf") if (no_cand or forced_tie) else float(r.get(score_key, r.get("final_epistemic", 0.0)))
+        has_conflict = bool(r.get("has_unresolved_conflict", False))
+        unc = float("inf") if (no_cand or forced_tie or has_conflict) else float(r.get(score_key, r.get("final_epistemic", 0.0)))
         # Error if answered: on unanswerable answering is always an error; on answerable error iff not gold
         if is_record_unanswerable(r):
             err = 1
@@ -255,8 +256,9 @@ def compute_eu_vs_h_ablation(
         for r in h_m:
             no_cand = r.get("best_candidate") is None
             forced_tie = bool(r.get("forced_tie_abstain", False))
-            ab_h = no_cand or forced_tie or (float(r["final_total_entropy"]) > t_h)
-            ab_eu = no_cand or forced_tie or (float(r["final_epistemic"]) > t_eu)
+            has_conflict = bool(r.get("has_unresolved_conflict", False))
+            ab_h = no_cand or forced_tie or has_conflict or (float(r["final_total_entropy"]) > t_h)
+            ab_eu = no_cand or forced_tie or has_conflict or (float(r["final_epistemic"]) > t_eu)
             is_unans = is_record_unanswerable(r)
             ok_h = ab_h if is_unans else ((not ab_h) and bool(r.get("candidate_matches_gold", False)))
             ok_eu = ab_eu if is_unans else ((not ab_eu) and bool(r.get("candidate_matches_gold", False)))
@@ -319,6 +321,17 @@ def compute_eu_vs_h_ablation(
         else:
             ci_lo_2w, ci_hi_2w = ci_lo, ci_hi
 
+        # Round-7 A4: Pure threshold-free structural rule-only baseline on IDENTICAL trajectories
+        rule_correct = 0
+        for r in h_m:
+            is_unans = is_record_unanswerable(r)
+            can_ans = bool(r.get("rule_only_answerable", False))
+            if is_unans:
+                rule_correct += int(not can_ans)
+            else:
+                rule_correct += int(can_ans and bool(r.get("candidate_matches_gold", False)))
+        held_acc_rule = float(rule_correct / len(h_m)) if h_m else 0.0
+
         out[m] = {
             "dev_threshold_h": t_h,
             "dev_acc_h": dev_acc_h,
@@ -326,7 +339,9 @@ def compute_eu_vs_h_ablation(
             "dev_threshold_eu": t_eu,
             "dev_acc_eu": dev_acc_eu,
             "heldout_acc_eu": held_acc_eu,
+            "heldout_acc_rule_only": held_acc_rule,
             "heldout_diff_eu_minus_h": float(held_acc_eu - held_acc_h),
+            "heldout_diff_eu_minus_rule": float(held_acc_eu - held_acc_rule),
             "diff_ci_low": ci_lo,
             "diff_ci_high": ci_hi,
             "diff_ci_low_two_way": ci_lo_2w,

@@ -34,10 +34,17 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     if not docs:
         print("Error: no readable documents found in supplied paths.", file=sys.stderr)
         return 1
+    if args.budget <= 0:
+        print("Error: --budget must be a positive integer.", file=sys.stderr)
+        return 2
     explorer = ActiveCorpusExplorer(docs, seed=args.seed)
     report = explorer.explore(token_budget=args.budget, strategy=args.strategy)
     if args.json:
+        if report["docs_read"] == 0:
+            report["error"] = "Token budget was too small to read any document; audit is incomplete."
         print(json.dumps(report, indent=2))
+        if report["docs_read"] == 0:
+            return 2
     else:
         print(f"=== Active Corpus Audit ({report['strategy']}) ===")
         print(f"  Total corpus chunks:      {len(docs)}")
@@ -165,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     p_q = sub.add_parser("query", help="Run curiosity-driven multi-hop RAG over local documents.")
     p_q.add_argument("question", help="Natural-language query.")
     p_q.add_argument("--corpus", nargs="+", required=True, help="Files or directories forming the corpus.")
-    p_q.add_argument("--method", default="c_q_hybrid_curiosity")
+    p_q.add_argument("--method", default="fisher_rao_retrieval_rag")
     p_q.add_argument("--max-steps", type=int, default=5)
     p_q.add_argument("--budget", type=int, default=1200)
     p_q.add_argument("--chunk-words", type=int, default=180)

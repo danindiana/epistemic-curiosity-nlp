@@ -1,249 +1,286 @@
-"""Strict full-table verifier ensuring README.md Tables 1-4 match results/*.json verbatim (Round-6 Z12).
+"""Deterministic README table generator & exact-equality verifier (Round-7 A6).
 
-Fails loudly if any required results JSON is missing OR if any numeric cell across
-Table 1 (budget sweep + HO/HO2/Dev + wrongAll + AURC), Table 2 (EU vs H + CIs + counts),
-Table 3 (all perturbation probes x 4 policies x 2 splits), or Table 4 (auditor resolutions,
-Holm p-values, unique claims, boilerplate noise %, noise Holm p-values) disagrees with JSON.
+Generates ALL FIVE benchmark tables (Tables 1, 1b, 2, 3, and 4) directly from
+``results/*.json`` between explicit HTML markers ``<!-- AUTO:TABLE_*:START -->``
+and ``<!-- AUTO:TABLE_*:END -->``.
 
-Run:
-    .venv/bin/python experiments/verify_readme_tables.py
+In verification mode (default), regenerates every table in memory and asserts
+EXACT character-for-character equality against README.md — catching 100% of
+single-digit falsifications, column swaps, added/removed rows, and missing JSON files.
+
+Usage:
+    .venv/bin/python experiments/verify_readme_tables.py --write   # inject generated tables
+    .venv/bin/python experiments/verify_readme_tables.py           # strict exact verification
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import pathlib
-import re
 import sys
 from typing import Any
 
+REQUIRED_JSON_FILES: tuple[str, ...] = (
+    "results/aggregated_summary.json",
+    "results/budget_sweep.json",
+    "results/perturbation_probes.json",
+    "results/auditor_benchmark.json",
+    "results/manifest.json",
+    "results/symbolic_verification.json",
+)
 
-def _strip_md(text: str) -> str:
-    return text.replace("*", "").replace("`", "")
+TABLE_LABELS: dict[str, str] = {
+    "r3_cues_c": "published R3 probe **unchanged**, `contradiction`",
+    "res_noref": "0% resolver back-refs, `contradiction`",
+    "contra_ref": "conflicting doc cites rival, `contradiction`",
+    "echo_ref": "copy-echo cites rival, `contradiction`",
+    "old_superseded": "passive `\"This reading was later superseded\"`, `contradiction`",
+    "old_retracted": "passive `\"This reading was later retracted\"`, `contradiction`",
+    "res_passive_prior": "`\"The earlier figures have been superseded\"` on resolver",
+    "echo_superseded": "`\"That figure has since been superseded\"` on echo",
+    "shared_template": "all docs share identical sheet prose (strips echo/ref cues)",
+    "res_prelim": "`\"This supersedes the preliminary...\"`",
+    "neg_scope": "unrelated negated clause on true links, `clean`",
+    "fc_flip": "swap false/true link dates, `lexical_decoy`",
+    "tt_flip": "*control: swap dates of 2 true link docs, `lexical_decoy`*",
+    "true_legacy": "`\"Crews also retired legacy cabling...\"`, `clean`",
+    "val_multiquant": "`\"At 50% load, ...\"`, 5-regime macro, $n=600$",
+}
+
+METHOD_TAGS: dict[str, str] = {
+    "committee_plus_sheaf": " *(Abl.)*",
+    "c_q_no_cost": " *(Abl.)*",
+    "shortest_first_rag": " *(Ctrl)*",
+}
 
 
-def _section(md: str, start_marker: str, end_marker: str) -> str:
-    if start_marker not in md:
-        return ""
-    sub = md[md.index(start_marker) :]
-    if end_marker in sub:
-        sub = sub[: sub.index(end_marker)]
-    return sub
+def _fmt_p(p: float) -> str:
+    if p < 1e-3:
+        return f"`{p:.2e}`".replace("e-0", "e-")
+    return f"`{p:.4f}`"
 
 
-def _find_row(section: str, key: str) -> str | None:
-    pat = re.compile(rf"^\|\s*\*\*`{re.escape(key)}`\*\*.*$", re.MULTILINE)
-    m = pat.search(section)
-    return m.group(0) if m is not None else None
+def render_all_tables(repo_root: pathlib.Path) -> dict[str, str]:
+    """Deterministically render Tables 1, 1b, 2, 3, and 4 strictly from results/*.json."""
+    summary: dict[str, Any] = json.loads((repo_root / "results/aggregated_summary.json").read_text(encoding="utf-8"))
+    sweep: dict[str, Any] = json.loads((repo_root / "results/budget_sweep.json").read_text(encoding="utf-8"))
+    probes: dict[str, Any] = json.loads((repo_root / "results/perturbation_probes.json").read_text(encoding="utf-8"))
+    auditor: dict[str, Any] = json.loads((repo_root / "results/auditor_benchmark.json").read_text(encoding="utf-8"))
+
+    # =========================================================================
+    # Table 1: Matched-budget sweep + HO + HO2 + Dev + Wrong All + AURC
+    # =========================================================================
+    methods_sorted = sorted(
+        summary["heldout"]["methods"],
+        key=lambda m: (
+            -summary["heldout"]["overall_by_method"][m]["calibrated_acc"]["mean"],
+            -summary["heldout2"]["overall_by_method"][m]["calibrated_acc"]["mean"],
+            m,
+        ),
+    )
+    t1_lines = [
+        "| Policy | $B = 180$ tok | $B = 260$ tok | $B = 350$ tok | $B = 1200$ (Held-Out) | **Held-Out 2 (Family C)** | Dev ($B=1200$) | Wrong All (HO / HO2) | AURC (HO / HO2) ↓ |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for m in methods_sorted:
+        ho = summary["heldout"]["overall_by_method"][m]
+        ho2 = summary["heldout2"]["overall_by_method"][m]
+        dv = summary["dev"]["overall_by_method"][m]
+        b180 = sweep["budgets"]["180"][m]
+        b260 = sweep["budgets"]["260"][m]
+        b350 = sweep["budgets"]["350"][m]
+        tag = METHOD_TAGS.get(m, "")
+        t1_lines.append(
+            f"| **`{m}`**{tag}"
+            f" | {100.0 * b180['calibrated_acc_mean']:.1f}% / {round(b180['mean_tokens'])}"
+            f" | {100.0 * b260['calibrated_acc_mean']:.1f}% / {round(b260['mean_tokens'])}"
+            f" | {100.0 * b350['calibrated_acc_mean']:.1f}% / {round(b350['mean_tokens'])}"
+            f" | {100.0 * ho['calibrated_acc']['mean']:.1f}% / {round(ho['total_tokens_read']['mean'])}"
+            f" | {100.0 * ho2['calibrated_acc']['mean']:.1f}% / {round(ho2['total_tokens_read']['mean'])}"
+            f" | {100.0 * dv['calibrated_acc']['mean']:.1f}%"
+            f" | {ho['n_wrong_answered']} / {ho2['n_wrong_answered']}"
+            f" | {ho['aurc_eu']:.3f} / {ho2['aurc_eu']:.3f} |"
+        )
+
+    # =========================================================================
+    # Table 1b: Contradiction Audit per-factor breakdown (Held-Out)
+    # =========================================================================
+    fb = summary["heldout"]["contradiction_by_factor"]
+
+    def _fcell(factor: str, lvl: str, meth: str) -> str:
+        c = fb[factor][lvl][meth]
+        return f"{100.0 * c['calibrated_acc']:.1f}% (`{c['n_correct']} / {c['n_abstained']} / {c['n_wrong']}`)"
+
+    dv_fr = " / ".join(f"{100.0 * fb['date_variant'][str(i)]['fisher_rao_retrieval_rag']['calibrated_acc']:.1f}%" for i in range(4))
+    dv_lt = " / ".join(f"{100.0 * fb['date_variant'][str(i)]['logtoku_dirichlet_rag']['calibrated_acc']:.1f}%" for i in range(4))
+    t1b_lines = [
+        "| Factor | Level | `fisher_rao` (ok / abst / wrong) | `logtoku` (ok / abst / wrong) |",
+        "| :--- | :--- | :---: | :---: |",
+        f"| **`has_nonresolving_newest`** | `False` (no newer echo) | {_fcell('has_nonresolving_newest', 'False', 'fisher_rao_retrieval_rag')} | {_fcell('has_nonresolving_newest', 'False', 'logtoku_dirichlet_rag')} |",
+        f"| **`has_nonresolving_newest`** | `True` (newer echo present) | {_fcell('has_nonresolving_newest', 'True', 'fisher_rao_retrieval_rag')} | {_fcell('has_nonresolving_newest', 'True', 'logtoku_dirichlet_rag')} |",
+        f"| **`res_has_backref`** | `True` (resolver cites rivals) | {_fcell('res_has_backref', 'True', 'fisher_rao_retrieval_rag')} | {_fcell('res_has_backref', 'True', 'logtoku_dirichlet_rag')} |",
+        f"| **`res_has_backref`** | `False` (no rival numbers) | {_fcell('res_has_backref', 'False', 'fisher_rao_retrieval_rag')} | {_fcell('res_has_backref', 'False', 'logtoku_dirichlet_rag')} |",
+        f"| **`date_variant`** | `0` (close) / `1` (wide) / `2` (coarse) / `3` (undated) | `{dv_fr}` | `{dv_lt}` |",
+    ]
+
+    # =========================================================================
+    # Table 2: Trajectory-Matched EU vs H Ablation (HO & HO2)
+    # =========================================================================
+    ab_ho = summary["eu_vs_h_ablation"]
+    ab_ho2 = summary["eu_vs_h_ablation_heldout2"]
+    t2_lines = [
+        "| Policy | Dev-Tuned $H$ (HO) | Dev-Tuned EU (HO) | Rule-Only (HO / HO2) | $\\Delta$ (EU - $H$) [Seed CI] / [2-Way CI] | $H$ wrong / $H$ over-abst / $H$ right | Exact Regime Attribution (HO / HO2 $\\Delta$) |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :--- |",
+    ]
+    for m in (
+        "fisher_rao_retrieval_rag",
+        "committee_plus_sheaf",
+        "entropy_only_rag",
+        "logtoku_dirichlet_rag",
+        "c_q_hybrid_curiosity",
+    ):
+        x = ab_ho[m]
+        x2 = ab_ho2[m]
+        eu_reg = ", ".join(f"`{k}`: {v}" for k, v in sorted(x["eu_right_by_regime"].items())) or "none"
+        h_reg = ", ".join(f"`{k}`: {v}" for k, v in sorted(x["h_right_by_regime"].items())) or "none"
+        t2_lines.append(
+            f"| **`{m}`**"
+            f" | {100.0 * x['heldout_acc_h']:.1f}%"
+            f" | {100.0 * x['heldout_acc_eu']:.1f}%"
+            f" | {100.0 * x.get('heldout_acc_rule_only', 0.0):.1f}% / {100.0 * x2.get('heldout_acc_rule_only', 0.0):.1f}%"
+            f" | {100.0 * x['heldout_diff_eu_minus_h']:+.2f} pp `[{100.0 * x['diff_ci_low']:+.2f}, {100.0 * x['diff_ci_high']:+.2f}]` / `[{100.0 * x['diff_ci_low_two_way']:+.2f}, {100.0 * x['diff_ci_high_two_way']:+.2f}]`"
+            f" | `{x['eu_right_h_answers_wrong']} / {x['eu_right_h_over_abstains']} / {x['h_right_eu_wrong']}`"
+            f" | EU wins: {eu_reg}; $H$ wins: {h_reg} (HO2: `{100.0 * x2['heldout_diff_eu_minus_h']:+.2f} pp`, seed `[{100.0 * x2['diff_ci_low']:+.2f}, {100.0 * x2['diff_ci_high']:+.2f}]`, 2-way `[{100.0 * x2['diff_ci_low_two_way']:+.2f}, {100.0 * x2['diff_ci_high_two_way']:+.2f}]`) |"
+        )
+
+    # =========================================================================
+    # Table 3: Perturbation Stress Tests (all modes x 4 policies x 2 splits)
+    # =========================================================================
+    t3_lines = [
+        "| Perturbation Probe (Regime) | `fisher_rao` (HO / HO2) | `committee_plus_sheaf` (HO / HO2) | `logtoku` (HO / HO2) | `entropy_only` (HO / HO2) |",
+        "| :--- | :---: | :---: | :---: | :---: |",
+    ]
+    p_methods = (
+        "fisher_rao_retrieval_rag",
+        "committee_plus_sheaf",
+        "logtoku_dirichlet_rag",
+        "entropy_only_rag",
+    )
+    for mode in probes["splits"]["heldout"]:
+        desc = TABLE_LABELS.get(mode, mode)
+        cells: list[str] = []
+        for m in p_methods:
+            d1 = probes["splits"]["heldout"][mode][m]
+            d2 = probes["splits"]["heldout2"][mode][m]
+            c1 = d1.get("macro") or next(iter(d1.values()))
+            c2 = d2.get("macro") or next(iter(d2.values()))
+            cells.append(
+                f"{100.0 * c1['calibrated_acc']:.1f}% `({c1['n_correct']}/{c1['n_abstained']}/{c1['n_wrong']})`"
+                f" / {100.0 * c2['calibrated_acc']:.1f}% `({c2['n_correct']}/{c2['n_abstained']}/{c2['n_wrong']})`"
+            )
+        t3_lines.append(f"| **`{mode}`** ({desc}) | " + " | ".join(cells) + " |")
+
+    # =========================================================================
+    # Table 4: Active Corpus Explorer & Sheaf Contradiction Auditor
+    # =========================================================================
+    p_ho_c = {c["baseline"]: c["p_holm"] for c in auditor["heldout"]["regimes"]["contradiction_audit"]["paired_wilcoxon_vs_c_q_active"]}
+    p_ho2_c = {c["baseline"]: c["p_holm"] for c in auditor["heldout2"]["regimes"]["contradiction_audit"]["paired_wilcoxon_vs_c_q_active"]}
+    p_ho_b = {c["baseline"]: c["noise_p_holm"] for c in auditor["heldout"]["regimes"]["boilerplate_noisy_tv"]["paired_wilcoxon_vs_c_q_active"]}
+    p_ho2_b = {c["baseline"]: c["noise_p_holm"] for c in auditor["heldout2"]["regimes"]["boilerplate_noisy_tv"]["paired_wilcoxon_vs_c_q_active"]}
+    t4_lines = [
+        "| Strategy | `contradiction_audit` Correct / Wrong $H^1$ (HO / HO2) ↑ | Correct-Res $p_{\\text{holm}}$ vs `c_q_active` (HO / HO2) | `boilerplate_noisy_tv` Unique Claims (HO / HO2) ↑ | `boilerplate_noisy_tv` Boilerplate Read (HO / HO2) ↓ | Noise $p_{\\text{holm}}$ (HO / HO2) |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for st in ("c_q_active", "tfidf_novelty", "longest_first", "sequential", "random", "shortest_first"):
+        c_ho = auditor["heldout"]["regimes"]["contradiction_audit"]["strategies"][st]
+        c_ho2 = auditor["heldout2"]["regimes"]["contradiction_audit"]["strategies"][st]
+        c_dv = auditor["dev"]["regimes"]["contradiction_audit"]["strategies"][st]
+        b_ho = auditor["heldout"]["regimes"]["boilerplate_noisy_tv"]["strategies"][st]
+        b_ho2 = auditor["heldout2"]["regimes"]["boilerplate_noisy_tv"]["strategies"][st]
+        b_dv = auditor["dev"]["regimes"]["boilerplate_noisy_tv"]["strategies"][st]
+        label = "**`c_q_active`** *(Ours)*" if st == "c_q_active" else f"**`{st}`**"
+        p_c = "—" if st == "c_q_active" else f"{_fmt_p(p_ho_c[st])} / {_fmt_p(p_ho2_c[st])}"
+        p_b = "—" if st == "c_q_active" else f"{_fmt_p(p_ho_b[st])} / {_fmt_p(p_ho2_b[st])}"
+        t4_lines.append(
+            f"| {label}"
+            f" | {c_ho['contradictions_resolved_correct']['mean']:.2f} / {c_ho['contradictions_resolved_wrong']['mean']:.2f}"
+            f" / {c_ho2['contradictions_resolved_correct']['mean']:.2f} / {c_ho2['contradictions_resolved_wrong']['mean']:.2f}"
+            f" *(Dev: {c_dv['contradictions_resolved_correct']['mean']:.2f} / {c_dv['contradictions_resolved_wrong']['mean']:.2f})*"
+            f" | {p_c}"
+            f" | {b_ho['unique_claims']['mean']:.2f} / {b_ho2['unique_claims']['mean']:.2f} *(Dev: {b_dv['unique_claims']['mean']:.2f})*"
+            f" | {100.0 * b_ho['noise_docs_read_ratio']['mean']:.1f}% / {100.0 * b_ho2['noise_docs_read_ratio']['mean']:.1f}% *(Dev: {100.0 * b_dv['noise_docs_read_ratio']['mean']:.1f}%)*"
+            f" | {p_b} |"
+        )
+
+    return {
+        "TABLE_1": "\n".join(t1_lines),
+        "TABLE_1B": "\n".join(t1b_lines),
+        "TABLE_2": "\n".join(t2_lines),
+        "TABLE_3": "\n".join(t3_lines),
+        "TABLE_4": "\n".join(t4_lines),
+    }
 
 
-def _fmt_p(p: float) -> tuple[str, ...]:
-    """Return acceptable formatted strings matching a p-value in README tables."""
-    cands = [f"{p:.4f}", f"{p:.3g}", f"{p:.2e}", f"{p:.3f}"]
-    # Also accept compact scientific notation like 6.43e-6 (without leading zero in exponent)
-    sci = f"{p:.2e}".replace("e-0", "e-").replace("e+0", "e+")
-    cands.append(sci)
-    if p < 1e-4:
-        cands.append("< 0.0001")
-    return tuple(dict.fromkeys(cands))
+def _replace_block(text: str, name: str, content: str) -> str:
+    start = f"<!-- AUTO:{name}:START -->"
+    end = f"<!-- AUTO:{name}:END -->"
+    if start not in text or end not in text:
+        raise ValueError(f"Missing markers {start} / {end} in README.md")
+    i0 = text.index(start) + len(start)
+    i1 = text.index(end, i0)
+    return text[:i0] + "\n" + content + "\n" + text[i1:]
 
 
 def verify_readme(repo_root: pathlib.Path) -> list[str]:
-    """Verify every numeric cell of README.md Tables 1, 2, 3, and 4 against results/*.json."""
+    """Check all required JSON files exist and every AUTO table block matches regenerated output byte-for-byte."""
     errors: list[str] = []
     readme_path = repo_root / "README.md"
-    sum_path = repo_root / "results" / "aggregated_summary.json"
-    sweep_path = repo_root / "results" / "budget_sweep.json"
-    probe_path = repo_root / "results" / "perturbation_probes.json"
-    aud_path = repo_root / "results" / "auditor_benchmark.json"
-
-    for label, p in (
-        ("README.md", readme_path),
-        ("results/aggregated_summary.json", sum_path),
-        ("results/budget_sweep.json", sweep_path),
-        ("results/perturbation_probes.json", probe_path),
-        ("results/auditor_benchmark.json", aud_path),
-    ):
-        if not p.exists():
-            errors.append(f"MISSING required file: {label}")
+    if not readme_path.exists():
+        return ["MISSING required file: README.md"]
+    for rel in REQUIRED_JSON_FILES:
+        if not (repo_root / rel).exists():
+            errors.append(f"MISSING required file: {rel}")
     if errors:
         return errors
 
     readme = readme_path.read_text(encoding="utf-8")
-    summary: dict[str, Any] = json.loads(sum_path.read_text(encoding="utf-8"))
-    sweep: dict[str, Any] = json.loads(sweep_path.read_text(encoding="utf-8"))
-    probes: dict[str, Any] = json.loads(probe_path.read_text(encoding="utf-8"))
-    auditor: dict[str, Any] = json.loads(aud_path.read_text(encoding="utf-8"))
-
-    # =========================================================================
-    # Table 1: Budget sweep (180, 260, 350, 1200 HO), HO2, Dev, Wrong All, AURC
-    # =========================================================================
-    t1 = _section(readme, "### Table 1", "### Table 1b")
-    if not t1:
-        errors.append("Table 1 section missing from README.md")
-    else:
-        for m in summary["heldout"]["methods"]:
-            raw_row = _find_row(t1, m)
-            if raw_row is None:
-                errors.append(f"Table 1 missing method row for {m}")
-                continue
-            row = _strip_md(raw_row)
-            ho = summary["heldout"]["overall_by_method"][m]
-            ho2 = summary["heldout2"]["overall_by_method"][m]
-            dev = summary["dev"]["overall_by_method"][m]
-
-            # Check budget sweep columns B=180, 260, 350
-            for b_key in ("180", "260", "350"):
-                b_cell = sweep["budgets"][b_key][m]
-                exp_b = f"{100.0 * b_cell['calibrated_acc_mean']:.1f}% / {round(b_cell['mean_tokens'])}"
-                if exp_b not in row:
-                    errors.append(f"Table 1 {m} B={b_key}: expected {exp_b!r} in row: {row}")
-
-            # Check B=1200 HO, HO2, Dev, Wrong All, AURC
-            exp_checks = [
-                ("HO B=1200", f"{100.0 * ho['calibrated_acc']['mean']:.1f}% / {round(ho['total_tokens_read']['mean'])}"),
-                ("HO2", f"{100.0 * ho2['calibrated_acc']['mean']:.1f}% / {round(ho2['total_tokens_read']['mean'])}"),
-                ("Dev", f"{100.0 * dev['calibrated_acc']['mean']:.1f}%"),
-                ("Wrong All", f"{ho['n_wrong_answered']} / {ho2['n_wrong_answered']}"),
-                ("AURC", f"{ho['aurc_eu']:.3f} / {ho2['aurc_eu']:.3f}"),
-            ]
-            for label, exp in exp_checks:
-                if exp not in row:
-                    errors.append(f"Table 1 {m} {label}: expected {exp!r} in row: {row}")
-
-    # =========================================================================
-    # Table 2: Trajectory-Matched EU vs H Ablation (H, EU, diff, CIs, counts)
-    # =========================================================================
-    t2 = _section(readme, "### Table 2", "### Table 3")
-    if not t2:
-        errors.append("Table 2 section missing from README.md")
-    else:
-        ab_ho = summary["eu_vs_h_ablation"]
-        for m in (
-            "fisher_rao_retrieval_rag",
-            "committee_plus_sheaf",
-            "entropy_only_rag",
-            "logtoku_dirichlet_rag",
-            "c_q_hybrid_curiosity",
-        ):
-            raw_row = _find_row(t2, m)
-            if raw_row is None:
-                errors.append(f"Table 2 missing method row for {m}")
-                continue
-            row = _strip_md(raw_row)
-            x = ab_ho[m]
-            exp_checks = [
-                ("H acc", f"{100.0 * x['heldout_acc_h']:.1f}%"),
-                ("EU acc", f"{100.0 * x['heldout_acc_eu']:.1f}%"),
-                ("diff", f"{100.0 * x['heldout_diff_eu_minus_h']:+.2f} pp"),
-                ("seed CI", f"[{100.0 * x['diff_ci_low']:+.2f}, {100.0 * x['diff_ci_high']:+.2f}]"),
-                ("2-way CI", f"[{100.0 * x['diff_ci_low_two_way']:+.2f}, {100.0 * x['diff_ci_high_two_way']:+.2f}]"),
-                (
-                    "counts",
-                    f"{x['eu_right_h_answers_wrong']} / {x['eu_right_h_over_abstains']} / {x['h_right_eu_wrong']}",
-                ),
-            ]
-            for label, exp in exp_checks:
-                if exp not in row:
-                    errors.append(f"Table 2 {m} {label}: expected {exp!r} in row: {row}")
-
-    # =========================================================================
-    # Table 3: All Perturbation Probes x 4 Policies x 2 Splits (disjoint counts)
-    # =========================================================================
-    t3 = _section(readme, "### Table 3", "### Table 4")
-    if not t3:
-        errors.append("Table 3 section missing from README.md")
-    else:
-        probe_methods = (
-            "fisher_rao_retrieval_rag",
-            "committee_plus_sheaf",
-            "logtoku_dirichlet_rag",
-            "entropy_only_rag",
-        )
-        for mode in probes["splits"]["heldout"]:
-            raw_row = _find_row(t3, mode)
-            if raw_row is None:
-                errors.append(f"Table 3 missing probe row for {mode}")
-                continue
-            row = _strip_md(raw_row)
-            for m in probe_methods:
-                ho_d = probes["splits"]["heldout"][mode][m]
-                ho2_d = probes["splits"]["heldout2"][mode][m]
-                c1 = ho_d.get("macro") or next(iter(ho_d.values()))
-                c2 = ho2_d.get("macro") or next(iter(ho2_d.values()))
-                for sp, c in (("HO", c1), ("HO2", c2)):
-                    exp_acc = f"{100.0 * c['calibrated_acc']:.1f}%"
-                    exp_cnt = f"({c['n_correct']}/{c['n_abstained']}/{c['n_wrong']})"
-                    if exp_acc not in row or exp_cnt not in row:
-                        errors.append(
-                            f"Table 3 {mode} {m} {sp}: expected {exp_acc} {exp_cnt} in row: {row}"
-                        )
-
-    # =========================================================================
-    # Table 4: Active Corpus Explorer (correct/wrong res, Holm p, claims, noise, noise p)
-    # =========================================================================
-    t4 = _section(readme, "### Table 4", "## CLI & MCP")
-    if not t4:
-        errors.append("Table 4 section missing from README.md")
-    else:
-        p_ho_c = {
-            c["baseline"]: c["p_holm"]
-            for c in auditor["heldout"]["regimes"]["contradiction_audit"]["paired_wilcoxon_vs_c_q_active"]
-        }
-        p_ho2_c = {
-            c["baseline"]: c["p_holm"]
-            for c in auditor["heldout2"]["regimes"]["contradiction_audit"]["paired_wilcoxon_vs_c_q_active"]
-        }
-        p_ho_b = {
-            c["baseline"]: c["noise_p_holm"]
-            for c in auditor["heldout"]["regimes"]["boilerplate_noisy_tv"]["paired_wilcoxon_vs_c_q_active"]
-        }
-        p_ho2_b = {
-            c["baseline"]: c["noise_p_holm"]
-            for c in auditor["heldout2"]["regimes"]["boilerplate_noisy_tv"]["paired_wilcoxon_vs_c_q_active"]
-        }
-        for strat in ("c_q_active", "tfidf_novelty", "longest_first", "sequential", "random", "shortest_first"):
-            raw_row = _find_row(t4, strat)
-            if raw_row is None:
-                errors.append(f"Table 4 missing strategy row for {strat}")
-                continue
-            row = _strip_md(raw_row)
-            c_ho = auditor["heldout"]["regimes"]["contradiction_audit"]["strategies"][strat]
-            c_ho2 = auditor["heldout2"]["regimes"]["contradiction_audit"]["strategies"][strat]
-            b_ho = auditor["heldout"]["regimes"]["boilerplate_noisy_tv"]["strategies"][strat]
-            b_ho2 = auditor["heldout2"]["regimes"]["boilerplate_noisy_tv"]["strategies"][strat]
-            exp_checks = [
-                ("HO res", f"{c_ho['contradictions_resolved_correct']['mean']:.2f} / {c_ho['contradictions_resolved_wrong']['mean']:.2f}"),
-                ("HO2 res", f"{c_ho2['contradictions_resolved_correct']['mean']:.2f} / {c_ho2['contradictions_resolved_wrong']['mean']:.2f}"),
-                ("Unique claims", f"{b_ho['unique_claims']['mean']:.2f} / {b_ho2['unique_claims']['mean']:.2f}"),
-                ("Noise %", f"{100.0 * b_ho['noise_docs_read_ratio']['mean']:.1f}% / {100.0 * b_ho2['noise_docs_read_ratio']['mean']:.1f}%"),
-            ]
-            for label, exp in exp_checks:
-                if exp not in row:
-                    errors.append(f"Table 4 {strat} {label}: expected {exp!r} in row: {row}")
-            if strat != "c_q_active":
-                for label, pval in (
-                    ("HO res p", p_ho_c[strat]),
-                    ("HO2 res p", p_ho2_c[strat]),
-                    ("HO noise p", p_ho_b[strat]),
-                    ("HO2 noise p", p_ho2_b[strat]),
-                ):
-                    if not any(tok in row for tok in _fmt_p(pval)):
-                        errors.append(
-                            f"Table 4 {strat} {label}: expected one of {_fmt_p(pval)} in row: {row}"
-                        )
-
+    expected = render_all_tables(repo_root)
+    for name, exp_block in expected.items():
+        start = f"<!-- AUTO:{name}:START -->"
+        end = f"<!-- AUTO:{name}:END -->"
+        if start not in readme or end not in readme:
+            errors.append(f"MISSING markers for {name} in README.md")
+            continue
+        i0 = readme.index(start) + len(start)
+        i1 = readme.index(end, i0)
+        actual = readme[i0:i1].strip("\n")
+        if actual != exp_block:
+            errors.append(f"MISMATCH in {name}: README block differs from JSON-generated table.")
     return errors
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate or strictly verify README.md tables from results/*.json.")
+    parser.add_argument("--write", action="store_true", help="Regenerate all AUTO table blocks in README.md in place.")
+    args = parser.parse_args()
     repo_root = pathlib.Path(__file__).resolve().parents[1]
+
+    if args.write:
+        readme_path = repo_root / "README.md"
+        text = readme_path.read_text(encoding="utf-8")
+        for name, block in render_all_tables(repo_root).items():
+            text = _replace_block(text, name, block)
+        readme_path.write_text(text, encoding="utf-8")
+        print("Wrote all 5 AUTO table blocks (Tables 1, 1b, 2, 3, 4) in README.md from results/*.json.")
+        return
+
     errs = verify_readme(repo_root)
     if errs:
         for e in errs:
-            print(f"MISMATCH: {e}", file=sys.stderr)
+            print(f"ERROR: {e}", file=sys.stderr)
         raise SystemExit(1)
-    print("OK: README.md Tables 1, 2, 3, and 4 match results/*.json verbatim.")
+    print("OK: README.md Tables 1, 1b, 2, 3, and 4 match results/*.json byte-for-byte.")
 
 
 if __name__ == "__main__":
