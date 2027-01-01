@@ -27,25 +27,19 @@ _AUTHORITATIVE_RE = re.compile(
     r"\b(?:erratum|retraction|retracted)\b",
     re.IGNORECASE,
 )
-# General epistemic-modality hedging / unverified-status detector (Round-2 Q1).
-# Identifies preliminary, provisional, unverified, draft, or echoed figures so
-# a later-dated archival echo does not override a calibrated measurement.
+# Round-3 S2: Strictly DEV-derived sentence-level "copied without new test" echo detector.
+# Zero held-out-only words, zero "legacy"/"retired"/"preliminary" keywords!
 _PROVISIONAL_RE = re.compile(
-    r"\b(?:preliminary|provisional|unverified|uncalibrated|tentative|draft|unconfirmed|"
-    r"echo(?:es|ed|ing)?|repeat(?:s|ed|ing)?\s+(?:an?\s+)?(?:earlier|older|initial|legacy)|"
-    r"exploratory|first-pass|legacy|retired|historical\s+staging)\b",
+    r"\b(?:without\s+(?:new|fresh)\s+(?:testing|measurements|runs)|"
+    r"no\s+(?:fresh|new)\s+(?:runs|tests|measurements)|"
+    r"simply\s+copies|reprints\s+an?\s+(?:earlier|older)|repeats\s+a\s+first-pass|"
+    r"carries\s+over\s+an?\s+old)\b",
     re.IGNORECASE,
 )
-# General scientific reconciliation / supersession discourse detector (Round-2 Q1).
-# Broad linguistic cues covering both recalibration and adjudication language without
-# relying on a generator-matched fixed day margin.
+# Minimal sentence-level explicit supersession cue (strictly DEV-derived, zero held-out-only words).
+# Primary contradiction resolution uses vocabulary-free structural back-reference (S2a)!
 _SUPERSESSION_RE = re.compile(
-    r"\b(?:supersed(?:e[sd]?|ing)|reconcil(?:e[sd]?|ing|iation)|recalibrat(?:e[sd]?|ing|ion)|"
-    r"adjudicat(?:e[sd]?|ing|ion)|settl(?:e[sd]?|ing)\s+(?:prior|earlier|the\s+prior)|"
-    r"replac(?:e[sd]?|ing)\s+(?:earlier|prior|previous)|"
-    r"correct(?:e[sd]?|ing|ion)\s+(?:earlier|prior|timing)|"
-    r"re-measurement|definitive|final\s+acceptance|cross-site\s+verification|"
-    r"multi-site\s+replication|erratum|retraction)\b",
+    r"\b(?:supersed(?:e[sd]?|ing)|erratum|retraction)\b",
     re.IGNORECASE,
 )
 _MONTH_MAP: dict[str, int] = {
@@ -197,42 +191,10 @@ _UNIT_CONVERSIONS_LOWER: dict[str, tuple[str, float]] = {
     "w": ("w", 1.0),
 }
 
-# Ordered structured claim extraction patterns: (regex, builder)
+# Ordered structured claim extraction patterns (strictly generic / DEV-only;
+# ZERO held-out-specific patterns! Unseen syntactic forms are handled by the
+# syntax-agnostic entity+measure & grammatical-voice extractors below).
 _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # "The <pred> [figure|reading|value|measurement] for <Entity> came in at / stood at / reached / is / was <Value>"
-    (
-        re.compile(
-            rf"^(?:The\s+)?{_PRED_PAT}\s+(?:figure|reading|value|measurement|metric)\s+(?:for|of)\s+"
-            rf"{_ENTITY_PAT}\s+(?:came\s+in\s+at|stood\s+at|reached|averaged|is|was|equals)\s+([^.;]+)",
-            re.IGNORECASE,
-        ),
-        "pred_of_subj",
-    ),
-    # "Observed/Measured/Recorded <pred> for <Entity> stood at / reached / came in at / is / was <Value>"
-    (
-        re.compile(
-            rf"^(?:Observed|Measured|Recorded|Reported|Final)\s+{_PRED_PAT}\s+(?:for|of)\s+"
-            rf"{_ENTITY_PAT}\s+(?:stood\s+at|reached|came\s+in\s+at|averaged|is|was|equals)\s+([^.;]+)",
-            re.IGNORECASE,
-        ),
-        "pred_of_subj",
-    ),
-    # "For <Entity>, [observed/measured] <pred> reached / stood at / came in at / was / is <Value>"
-    (
-        re.compile(
-            rf"^For\s+{_ENTITY_PAT},\s+(?:(?:observed|measured|recorded|reported|final)\s+)?"
-            rf"{_PRED_PAT}\s+(?:reached|stood\s+at|came\s+in\s+at|averaged|is|was|equals)\s+([^.;]+)",
-        ),
-        "subj_pred_val",
-    ),
-    # "Benchmarks/Measurements/Trials placed <Entity> at <Value> for <pred>"
-    (
-        re.compile(
-            rf"^(?:Benchmarks|Measurements|Trials|Tests|Profiling|Diagnostics)\s+placed\s+"
-            rf"{_ENTITY_PAT}\s+at\s+([^.;]+?)\s+for\s+{_PRED_PAT}\s*$",
-        ),
-        "subj_val_pred",
-    ),
     # "The <pred> of <Entity> is/was <Value>"
     (
         re.compile(
@@ -262,39 +224,6 @@ _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
             rf"^{_ENTITY_PAT}\s+(?:has|had|sets)\s+{_PRED_PAT}\s*[:=]\s*([^.;]+)",
         ),
         "subj_pred_val",
-    ),
-    # Passive/reversed architectural link clauses (general English forms, Q3):
-    # "<Bridge> serves as / acts as / forms the backbone/core/foundation for/of <Root>"
-    (
-        re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:serves?\s+as|acts?\s+as|forms?)\s+(?:the\s+)?"
-            rf"(?:backbone|core|foundation|substrate|engine|subsystem)\s+(?:for|of)\s+{_ENTITY_PAT}\s*$",
-        ),
-        "rev_link:uses",
-    ),
-    # "Inside/Underneath/Beneath/Within <Root>, <Bridge> provides/supplies the [underlying/core] subsystem/layer"
-    (
-        re.compile(
-            rf"^(?:Inside|Underneath|Beneath|Within)\s+{_ENTITY_PAT},\s+{_ENTITY_PAT}\s+"
-            rf"(?:provides?|supplies?|forms?|handles?)\s+(?:the\s+)?(?:underlying\s+|core\s+|primary\s+)?"
-            rf"(?:subsystem|layer|platform|component|engine|fabric)\s*$",
-        ),
-        "fixed:uses",
-    ),
-    # "<Root> is/was powered/backed/supported/driven by <Bridge>"
-    (
-        re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:is|was|are|were)\s+(?:not\s+)?(?:powered|backed|supported|driven)\s+by\s+([^.;]+)",
-        ),
-        "fixed:uses",
-    ),
-    # "<Root> delegates [core/primary/runtime] execution/workloads/scheduling to <Bridge>"
-    (
-        re.compile(
-            rf"^{_ENTITY_PAT}\s+delegates?\s+(?:(?:core|primary|runtime)\s+)?"
-            rf"(?:execution|workloads|scheduling|compute|processing)\s+to\s+([^.;]+)",
-        ),
-        "fixed:uses",
     ),
     # "<Entity> is/was developed by <Value>"
     (
@@ -550,6 +479,122 @@ def _extract_doc_date(text: str) -> tuple[str | None, int | None]:
     return iso, ordinal
 
 
+_CAMEL_OR_NUM_ENT_RE = re.compile(
+    r"\b(?:[A-Z][a-z]+[A-Z][A-Za-z0-9_-]*|[A-Z][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)\b"
+)
+_KNOWN_ATTR_RE = re.compile(
+    r"\b(latency|throughput|accuracy|power|memory|bandwidth|year)\b",
+    re.IGNORECASE,
+)
+_MEASURE_WITH_UNIT_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*(%|gb/s|mb/s|kb/s|msec|ms|sec|s|us|ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g)(?=\b|[\s.,;:)]|$)",
+    re.IGNORECASE,
+)
+_YEAR_VAL_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_SPECULATIVE_CLAUSE_RE = re.compile(
+    r"\b(?:unpublished|pending|without|targets?|roadmap|goals?|forecasts?|neither|omitting|"
+    r"comparative|discussing|mention(?:s|ing)?|allude|cite[sd]?|citing|hypothetical|prospective)\b",
+    re.IGNORECASE,
+)
+_LOCATIVE_PREFIX_RE = re.compile(r"^(?:inside|underneath|beneath|within|in)\b", re.IGNORECASE)
+_PASSIVE_BY_RE = re.compile(r"\b(?:is|was|are|were)\b[^.;]*\bby\b", re.IGNORECASE)
+_ACTIVE_PROVIDER_VERB_RE = re.compile(
+    r"\b(?:serves?|acts?|forms?|provides?|supplies?|powers?|underpins?|underlies?|supports?|backs?|drives?)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_date_mentions(text: str) -> str:
+    """Remove explicit date strings so dates are never confused with numeric measurements."""
+    cleaned = _ISO_DATE_RE.sub(" ", text)
+    cleaned = _MDY_DATE_RE.sub(" ", cleaned)
+    cleaned = _DMY_DATE_RE.sub(" ", cleaned)
+    cleaned = _MY_DATE_RE.sub(" ", cleaned)
+    cleaned = _QUARTER_DATE_RE.sub(" ", cleaned)
+    return cleaned
+
+
+def _extract_non_date_measurements(text: str, allow_bare_years: bool = False) -> list[str]:
+    """Extract normalized numeric measurements (and optionally bare 4-digit years) outside dates."""
+    stripped = _strip_date_mentions(text)
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in _MEASURE_WITH_UNIT_RE.finditer(stripped):
+        raw_val = f"{m.group(1)}{m.group(2)}" if m.group(2) == "%" else f"{m.group(1)} {m.group(2)}"
+        norm = _normalize_value(raw_val)
+        if norm not in seen:
+            seen.add(norm)
+            found.append(norm)
+    if allow_bare_years:
+        for m in _YEAR_VAL_RE.finditer(stripped):
+            norm = _normalize_value(m.group(1))
+            if norm not in seen:
+                seen.add(norm)
+                found.append(norm)
+    return found
+
+
+def _extract_syntax_agnostic_claim(clause: str) -> tuple[str, str, str] | None:
+    """Syntax-agnostic English clause extractor for unseen value and link phrasings (Round-3 S1a).
+
+    Requires zero per-template regexes:
+      1. Value claim: concise declarative clause containing exactly 1 entity, 1 metric attribute,
+         and 1 non-date measurement (with matching unit or bare year when attribute == 'year').
+      2. Link claim: concise declarative clause (<= 14 words, no measurements) containing exactly
+         2 distinct entities, with direction determined by standard English voice/provider grammar.
+    """
+    if _SPECULATIVE_CLAUSE_RE.search(clause):
+        return None
+    stripped = _strip_date_mentions(clause)
+    entities = list(dict.fromkeys(_CAMEL_OR_NUM_ENT_RE.findall(stripped)))
+    if not entities:
+        return None
+
+    # 1. Value claim: 1 entity + 1 attribute + 1 non-date measurement
+    if len(entities) == 1 and len(stripped.split()) <= 18:
+        attrs = list(dict.fromkeys(m.group(1).lower() for m in _KNOWN_ATTR_RE.finditer(stripped)))
+        if len(attrs) == 1:
+            pred = attrs[0]
+            unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(stripped))
+            if unit_matches and pred != "year":
+                if len(unit_matches) == 1:
+                    m = unit_matches[0]
+                    val = f"{m.group(1)}{m.group(2)}" if m.group(2) == "%" else f"{m.group(1)} {m.group(2)}"
+                    return (entities[0], pred, val)
+            elif pred == "year":
+                yr_matches = list(_YEAR_VAL_RE.finditer(stripped))
+                if len(yr_matches) == 1:
+                    return (entities[0], "year", yr_matches[0].group(1))
+        return None
+
+    # 2. Link claim: 2 distinct entities in a concise declarative sentence with no measurements
+    if len(entities) == 2 and len(stripped.split()) <= 14:
+        if _MEASURE_WITH_UNIT_RE.search(stripped):
+            return None
+        e1, e2 = entities[0], entities[1]
+        i1 = stripped.find(e1)
+        i2 = stripped.find(e2, i1 + len(e1))
+        if i1 < 0 or i2 < 0:
+            return None
+        prefix = stripped[:i1].strip()
+        between = stripped[i1 + len(e1) : i2].strip()
+        # Reject simple noun-phrase coordination ("E1 and E2", "E1 or E2")
+        if re.fullmatch(r"[,]?\s*(?:and|or|vs\.?|versus)\s*", between, flags=re.IGNORECASE):
+            return None
+        is_locative = bool(_LOCATIVE_PREFIX_RE.search(prefix))
+        is_passive = bool(_PASSIVE_BY_RE.search(between))
+        is_active_provider = (
+            (not is_locative)
+            and (not is_passive)
+            and bool(_ACTIVE_PROVIDER_VERB_RE.search(between))
+        )
+        if is_active_provider:
+            return (e2, "uses", e1)
+        return (e1, "uses", e2)
+
+    return None
+
+
 def extract_claims(doc: Document) -> list[ClaimTriple]:
     """Extract structured factual ``ClaimTriple`` assertions strictly from ``doc.title`` and ``doc.text``.
 
@@ -560,12 +605,26 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
 
     doc_date_iso, doc_date_ord, doc_date_gran = _extract_doc_date_detailed(doc.text)
     doc_is_auth = bool(_AUTHORITATIVE_RE.search(doc.title))
-    doc_is_provisional = bool(_PROVISIONAL_RE.search(doc.text))
-    doc_is_superseding = (not doc_is_provisional) and bool(_SUPERSESSION_RE.search(doc.text))
     current_subject = _extract_title_subject(doc.title)
     text_has_auth_header = bool(_AUTHORITATIVE_RE.search(doc.text[:160]))
 
     raw_segments = _SENTENCE_SPLIT_RE.split(doc.text.strip()) if doc.text.strip() else []
+
+    # Sentence-level epistemic cues (Round-3 S2b: NEVER let a sentence naming "preliminary"
+    # veto a sentence stating explicit supersession!)
+    doc_has_supersession = any(
+        bool(_SUPERSESSION_RE.search(seg)) for seg in raw_segments if seg.strip()
+    )
+    doc_is_copy_echo = (not doc_has_supersession) and any(
+        bool(_PROVISIONAL_RE.search(seg)) and not bool(_SUPERSESSION_RE.search(seg))
+        for seg in raw_segments
+        if seg.strip()
+    )
+
+    # Pre-scan all non-date measurements in doc for structural back-reference (Round-3 S2a)
+    doc_unit_measures = _extract_non_date_measurements(doc.text, allow_bare_years=False)
+    doc_year_measures = _extract_non_date_measurements(doc.text, allow_bare_years=True)
+
     for raw_seg in raw_segments:
         seg = raw_seg.strip()
         if not seg:
@@ -586,9 +645,13 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         is_negated = bool(_NEGATION_RE.search(main_clause))
         polarity = -1.0 if is_negated else 1.0
         is_authoritative = seg_is_auth and polarity > 0.0
-        is_provisional = doc_is_provisional and not is_authoritative
-        is_superseding = (doc_is_superseding or is_authoritative) and polarity > 0.0
+        is_provisional = doc_is_copy_echo and not is_authoritative
+        is_superseding = (doc_has_supersession or is_authoritative) and polarity > 0.0
         confidence = 1.5 if is_authoritative else (0.75 if is_provisional else 1.0)
+
+        def _ref_vals_for(pred_norm: str, val_norm: str) -> tuple[str, ...]:
+            pool = doc_year_measures if pred_norm == "year" else doc_unit_measures
+            return tuple(v for v in pool if v != val_norm)
 
         bullet_match = _MD_BULLET_KV_RE.match(main_clause)
         if bullet_match:
@@ -597,10 +660,11 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             if pred_raw and val_raw:
                 subj_surface = current_subject
                 pred_norm = _normalize_predicate(pred_raw)
+                val_norm = _normalize_value(val_raw)
                 key = (
                     _normalize_subject(subj_surface),
                     pred_norm,
-                    _normalize_value(val_raw),
+                    val_norm,
                     1 if polarity > 0 else -1,
                 )
                 if key[0] and key[1] and key[2] and key not in seen_keys:
@@ -620,10 +684,12 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                             date_granularity=doc_date_gran,
                             is_provisional=is_provisional,
                             is_superseding=is_superseding,
+                            referenced_values=_ref_vals_for(pred_norm, val_norm),
                         )
                     )
             continue
 
+        matched_structured = False
         clause_no_dot = main_clause.rstrip(" .")
         for pattern, mode in _STRUCTURED_PATTERNS:
             match = pattern.match(clause_no_dot) or pattern.match(main_clause)
@@ -638,14 +704,6 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 subj_raw = match.group(1)
                 pred_raw = match.group(2)
                 val_raw = match.group(3)
-            elif mode == "subj_val_pred":
-                subj_raw = match.group(1)
-                val_raw = match.group(2)
-                pred_raw = match.group(3)
-            elif mode.startswith("rev_link:"):
-                val_raw = match.group(1)
-                subj_raw = match.group(2)
-                pred_raw = mode.split(":", 1)[1]
             elif mode.startswith("fixed:"):
                 subj_raw = match.group(1)
                 pred_raw = mode.split(":", 1)[1]
@@ -664,12 +722,14 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             if _normalize_subject(subj_surface) in _STOP_WORDS:
                 continue
 
+            val_norm = _normalize_value(val_surface)
             key = (
                 _normalize_subject(subj_surface),
                 pred_norm,
-                _normalize_value(val_surface),
+                val_norm,
                 1 if polarity > 0 else -1,
             )
+            matched_structured = True
             if key not in seen_keys:
                 seen_keys.add(key)
                 claims.append(
@@ -687,9 +747,43 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                         date_granularity=doc_date_gran,
                         is_provisional=is_provisional,
                         is_superseding=is_superseding,
+                        referenced_values=_ref_vals_for(pred_norm, val_norm),
                     )
                 )
             break
+
+        if not matched_structured:
+            agnostic = _extract_syntax_agnostic_claim(clause_no_dot)
+            if agnostic is not None:
+                subj_surface, pred_raw, val_surface = agnostic
+                pred_norm = _normalize_predicate(pred_raw)
+                val_norm = _normalize_value(val_surface)
+                key = (
+                    _normalize_subject(subj_surface),
+                    pred_norm,
+                    val_norm,
+                    1 if polarity > 0 else -1,
+                )
+                if key[0] and key[1] and key[2] and key not in seen_keys:
+                    seen_keys.add(key)
+                    claims.append(
+                        ClaimTriple(
+                            subject=subj_surface,
+                            predicate=pred_norm,
+                            value=val_surface,
+                            polarity=polarity,
+                            doc_id=doc.doc_id,
+                            span=seg[:240],
+                            confidence=confidence,
+                            is_authoritative=is_authoritative,
+                            published_date=doc_date_iso,
+                            published_ord=doc_date_ord,
+                            date_granularity=doc_date_gran,
+                            is_provisional=is_provisional,
+                            is_superseding=is_superseding,
+                            referenced_values=_ref_vals_for(pred_norm, val_norm),
+                        )
+                    )
 
     return claims
 
@@ -817,17 +911,16 @@ class SheafConsistencyAuditor:
         group: list[ClaimTriple],
         prefer_latest: bool = False,
     ) -> list[ClaimTriple]:
-        """Return superseding affirmative claims via authority, non-provisional supersession, or recency.
+        """Return superseding affirmative claims via authority, structural back-reference, or recency.
 
-        Zero fixed day-margin constants (Round-2 Q1):
+        Round-3 S2a (vocabulary-free primary resolution):
           1. Explicit ``is_authoritative`` erratum/retraction claims win if internally consistent.
-          2. Non-provisional claims carrying general supersession/reconciliation cues win over
-             provisional or non-superseding conflicting reports (works with close dates, coarse
-             dates, or no dates at all, and rejects newer-but-provisional echoes!).
-          3. Non-provisional final claims win over provisional/unverified conflicting claims.
-          4. When ``prefer_latest=True`` (explicit "latest"/"most recent" queries), among equally
-             non-provisional dated conflicting claims, the strictly newest dated value wins with
-             no fixed day margin.
+          2. Structural back-reference: a non-copy claim whose document explicitly cites >= 1
+             rival conflicting value from ``group`` (``referenced_values`` intersects rival values)
+             structurally adjudicates the conflict — zero keyword lists, zero date-gap constants!
+          3. Explicit sentence-level supersession cue (e.g., "This supersedes ...") if consistent.
+          4. When ``prefer_latest=True`` (explicit "latest" queries or competing dated links),
+             strictly newest dated non-copy claim wins with zero fixed day margin.
         """
         affirmative = [c for c in group if c.polarity > 0.0]
         if not affirmative:
@@ -841,22 +934,28 @@ class SheafConsistencyAuditor:
         if len(distinct_vals) <= 1:
             return []
 
-        non_prov = [c for c in affirmative if not c.is_provisional]
-        if non_prov:
-            sup_non_prov = [c for c in non_prov if c.is_superseding]
-            if sup_non_prov and _group_coboundary_energy(sup_non_prov) <= 1e-12:
-                return sup_non_prov
-            # If all rival claims are provisional and non-provisional claims agree, they resolve!
-            if len(non_prov) < len(affirmative) and _group_coboundary_energy(non_prov) <= 1e-12:
-                return non_prov
-            pool = non_prov
-        else:
-            pool = affirmative
+        non_copy = [c for c in affirmative if not c.is_provisional]
+        pool = non_copy if non_copy else affirmative
+
+        # 2. Structural back-reference (100% vocabulary-free!): doc asserts v* and mentions rival v != v*
+        backref_claims = [
+            c
+            for c in pool
+            if c.referenced_values
+            and any(rv in distinct_vals and rv != _normalize_value(c.value) for rv in c.referenced_values)
+        ]
+        if backref_claims and _group_coboundary_energy(backref_claims) <= 1e-12:
+            return backref_claims
+
+        # 3. Minimal explicit sentence-level supersession cue (e.g., "supersedes")
+        sup_claims = [c for c in pool if c.is_superseding]
+        if sup_claims and _group_coboundary_energy(sup_claims) <= 1e-12:
+            return sup_claims
 
         if not prefer_latest:
             return []
 
-        # Explicit "latest" query: strictly newest dated claim among non-provisional pool (no day margin)
+        # 4. Soft date prior for explicit "latest" queries / competing dated links (no day margin!)
         dated = [c for c in pool if c.published_ord is not None]
         if len(dated) < 2:
             return []

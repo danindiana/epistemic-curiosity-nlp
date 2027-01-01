@@ -60,8 +60,9 @@ class ClaimTriple:
     published_date: str | None = None  # ISO YYYY-MM-DD parsed from document prose (general recency)
     published_ord: int | None = None  # date.toordinal() for exact recency ordering without phrase lists
     date_granularity: int = 3  # 0=day, 1=month, 2=quarter, 3=none
-    is_provisional: bool = False  # True if hedged/preliminary/unverified/echoed claim
-    is_superseding: bool = False  # True if carries general reconciliation/recalibration/supersession cue
+    is_provisional: bool = False  # True if sentence indicates copied/unchecked echo without new test
+    is_superseding: bool = False  # True if explicit erratum/retraction or structural back-reference
+    referenced_values: tuple[str, ...] = ()  # Non-asserted rival values mentioned in same doc (S2a)
 
 
 @dataclass(frozen=True)

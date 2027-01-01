@@ -203,10 +203,14 @@ def compute_eu_vs_h_ablation(
     dev_records: Sequence[dict[str, Any] | EpisodeResult],
     heldout_records: Sequence[dict[str, Any] | EpisodeResult],
 ) -> dict[str, dict[str, Any]]:
-    """Round-2 Q2: Swap EU for total entropy H on IDENTICAL trajectories with unified dev tuning."""
+    """Round-2 Q2 & Round-3 S4: Swap EU for total entropy H on IDENTICAL trajectories with unified
+    dev tuning, reporting exact disagreement breakdown (over-abstain / catch-error / H-right) and
+    seed-cluster bootstrap 95% CIs.
+    """
     dev_norm = _normalize_records(dev_records)
     held_norm = _normalize_records(heldout_records)
     methods = [m for m in METHODS if any(r["method"] == m for r in held_norm)]
+    rng = np.random.default_rng(0)
     out: dict[str, dict[str, Any]] = {}
     for m in methods:
         d_m = [r for r in dev_norm if r["method"] == m]
@@ -217,6 +221,47 @@ def compute_eu_vs_h_ablation(
         t_eu, dev_acc_eu = tune_single_threshold_on_dev(d_m, "final_epistemic")
         held_acc_h = evaluate_posthoc_gate(h_m, "final_total_entropy", t_h)
         held_acc_eu = evaluate_posthoc_gate(h_m, "final_epistemic", t_eu)
+
+        # Seed-cluster bootstrap 95% CI on (EU - H)
+        per_seed: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for r in h_m:
+            per_seed[int(r["seed"])].append(r)
+        seeds = sorted(per_seed.keys())
+        seed_diffs = np.array(
+            [
+                evaluate_posthoc_gate(per_seed[s], "final_epistemic", t_eu)
+                - evaluate_posthoc_gate(per_seed[s], "final_total_entropy", t_h)
+                for s in seeds
+            ],
+            dtype=float,
+        )
+        if seeds:
+            idx = rng.integers(0, len(seeds), size=(2000, len(seeds)))
+            boot_means = np.mean(seed_diffs[idx], axis=1)
+            ci_lo = float(np.quantile(boot_means, 0.025))
+            ci_hi = float(np.quantile(boot_means, 0.975))
+        else:
+            ci_lo, ci_hi = 0.0, 0.0
+
+        # Exact disagreement breakdown (Round-3 S4 / T4)
+        eu_right_h_over_abstains = 0
+        eu_right_h_answers_wrong = 0
+        h_right_eu_wrong = 0
+        for r in h_m:
+            no_cand = r.get("best_candidate") is None
+            ab_h = no_cand or (float(r["final_total_entropy"]) > t_h)
+            ab_eu = no_cand or (float(r["final_epistemic"]) > t_eu)
+            is_unans = r["regime"] == "unanswerable_boundary"
+            ok_h = ab_h if is_unans else ((not ab_h) and bool(r.get("candidate_matches_gold", False)))
+            ok_eu = ab_eu if is_unans else ((not ab_eu) and bool(r.get("candidate_matches_gold", False)))
+            if ok_eu != ok_h:
+                if ok_eu and ab_h:
+                    eu_right_h_over_abstains += 1
+                elif ok_eu:
+                    eu_right_h_answers_wrong += 1
+                else:
+                    h_right_eu_wrong += 1
+
         out[m] = {
             "dev_threshold_h": t_h,
             "dev_acc_h": dev_acc_h,
@@ -225,6 +270,11 @@ def compute_eu_vs_h_ablation(
             "dev_acc_eu": dev_acc_eu,
             "heldout_acc_eu": held_acc_eu,
             "heldout_diff_eu_minus_h": float(held_acc_eu - held_acc_h),
+            "diff_ci_low": ci_lo,
+            "diff_ci_high": ci_hi,
+            "eu_right_h_over_abstains": eu_right_h_over_abstains,
+            "eu_right_h_answers_wrong": eu_right_h_answers_wrong,
+            "h_right_eu_wrong": h_right_eu_wrong,
         }
     return out
 

@@ -25,13 +25,13 @@ import re
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
 from epistemic_curiosity_nlp import benchmark as _benchmark
 from epistemic_curiosity_nlp.auditor import SheafConsistencyAuditor, extract_claims
-from epistemic_curiosity_nlp.benchmark import METHODS, REGIMES, generate_benchmark_instance
+from epistemic_curiosity_nlp.benchmark import METHODS, REGIMES, TemplateSplit, generate_benchmark_instance
 from epistemic_curiosity_nlp.retrieval import HybridFisherRaoIndex, document_noise_score
 from epistemic_curiosity_nlp.thresholds import (
     METHOD_GATE_SCORE,
@@ -485,6 +485,7 @@ def _compute_belief_state(
     and epistemic mutual information).
     """
     link_adj: dict[str, list[str]] = defaultdict(list)
+    link_claims_by_subj: dict[str, list[ClaimTriple]] = defaultdict(list)
     canonical_name: dict[str, str] = {}
     bridge_doc_ids_set: set[str] = set()
     for e in parsed_q.question_entities:
@@ -496,6 +497,33 @@ def _compute_belief_state(
         if _is_link_pred(c.predicate):
             v_key = _norm_key(c.value)
             canonical_name.setdefault(v_key, c.value)
+            link_claims_by_subj[s_key].append(c)
+
+    # S3 content-based link ordering: when multiple competing links exist for the same subject
+    # (e.g., an older competing link vs a newer link), prefer the strictly newest dated link
+    # first and record superseded bridges so their target claims are discounted by content,
+    # NOT by keyword flags!
+    superseded_bridge_keys: set[str] = set()
+    for s_key, l_group in link_claims_by_subj.items():
+        distinct_targets = {_norm_key(c.value) for c in l_group}
+        if len(distinct_targets) > 1:
+            dated_links = [c for c in l_group if c.published_ord is not None]
+            if len(dated_links) >= 2:
+                max_ord_by_tgt: dict[str, int] = {}
+                for c in dated_links:
+                    vk = _norm_key(c.value)
+                    ord_v = int(c.published_ord)  # type: ignore[arg-type]
+                    if vk not in max_ord_by_tgt or ord_v > max_ord_by_tgt[vk]:
+                        max_ord_by_tgt[vk] = ord_v
+                if len(max_ord_by_tgt) > 1:
+                    ordered_t = sorted(max_ord_by_tgt.items(), key=lambda kv: kv[1], reverse=True)
+                    best_t, best_ord = ordered_t[0]
+                    if best_ord > ordered_t[1][1]:
+                        for other_t, _ in ordered_t[1:]:
+                            superseded_bridge_keys.add(other_t)
+                        link_adj[s_key].append(best_t)
+        for c in l_group:
+            v_key = _norm_key(c.value)
             if v_key not in link_adj[s_key]:
                 link_adj[s_key].append(v_key)
 
@@ -785,12 +813,16 @@ def _compute_belief_state(
                 target_supporting_doc_ids.add(c.doc_id)
                 vk = _norm_key(c.value)
                 val_surface.setdefault(vk, c.value)
+                c_subj_key = _norm_key(c.subject)
                 if winning_vk is not None:
                     if vk == winning_vk:
                         r_boost = 2.4
                     else:
                         r_boost = 0.08
                         superseded_vks.add(vk)
+                elif c_subj_key in superseded_bridge_keys:
+                    r_boost = 0.12
+                    superseded_vks.add(vk)
                 elif has_non_prov_chain and c.is_provisional:
                     r_boost = 0.25
                 else:
@@ -2222,7 +2254,7 @@ def run_benchmark_suite(
     n_queries_per_seed: int = 4,
     max_steps: int = 5,
     token_budget: int = 1200,
-    template_split: Literal["dev", "heldout"] = "dev",
+    template_split: TemplateSplit = "dev",
     seed_offset: int = 0,
     thresholds: PolicyThresholds | None = None,
 ) -> list[EpisodeResult]:

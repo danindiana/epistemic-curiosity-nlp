@@ -141,11 +141,11 @@ def make_architecture_diagram(out_path: pathlib.Path) -> None:
         21,
         "3. Sheaf H^1 Contradiction Auditor",
         [
-            "• General claim + exact/coarse date extractor",
+            "• Syntax-agnostic entity/measure & voice extractor",
             "• Cellular sheaf over (entity, predicate)",
             "• Coboundary energy E = ||delta^0 x||_2^2 > 0",
             "• Flags H^1 != 0 contradiction witnesses",
-            "• Provisional discounting + supersession cues",
+            "• Structural back-reference + soft date resolution",
             "• Title-free ActiveCorpusExplorer under budget",
         ],
         AMBER,
@@ -158,12 +158,12 @@ def make_architecture_diagram(out_path: pathlib.Path) -> None:
         20,
         "4. Adversarial NLP Testbed (5 Regimes x 12 Policies)",
         [
-            "• clean_multihop: 2-3 hop chains (disjoint DEV/HELDOUT syntax)",
-            "• boilerplate_noisy_tv: native-length (35-43w) zero-pad traps",
-            "• lexical_decoy_trap: false-chain decoys (real wrong answers)",
-            "• contradiction_audit: close/coarse/undated + non-resolving echoes",
+            "• clean_multihop: 3 disjoint splits (DEV / HELDOUT / SEALED)",
+            "• boilerplate_noisy_tv: native lengths, zero doubled phrases",
+            "• lexical_decoy_trap: same-template false chains (BoW <= 0.65)",
+            "• contradiction_audit: back-ref resolutions + non-resolving echoes",
             "• unanswerable_boundary: dev-tuned preregistration.json gates",
-            "• Neutral titles, matched budgets (200/300/450/1200), AURC",
+            "• Neutral titles, 4 informative budgets (180/260/350/1200)",
         ],
         EMERALD,
     )
@@ -249,33 +249,43 @@ def make_regime_bars_and_abstention(summary: dict[str, Any], out_path: pathlib.P
     fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.8), dpi=200)
     fig.patch.set_facecolor(DARK_BG)
 
-    # Left: Dev vs Held-Out Macro Calibrated Accuracy across all 12 policies
+    # Left: Dev vs Held-Out vs Sealed Macro Calibrated Accuracy across all 12 policies
     ax = axes[0]
     _style_ax(ax)
     dev_means = [100.0 * summary["dev"]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
     held_means = [100.0 * summary["heldout"]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
+    has_sealed = "sealed" in summary
     y = np.arange(len(methods))
-    h_b = 0.36
-    ax.barh(y - h_b / 2, dev_means, height=h_b, color=VIOLET, alpha=0.82, label="Dev Templates (Family A)")
-    bars = ax.barh(y + h_b / 2, held_means, height=h_b, color=EMERALD, label="Held-Out Templates (Family B)")
+    if has_sealed:
+        sealed_means = [100.0 * summary["sealed"]["overall_by_method"][m]["calibrated_acc"]["mean"] for m in methods]
+        h_b = 0.26
+        ax.barh(y - h_b, dev_means, height=h_b, color=VIOLET, alpha=0.85, label="Dev (Family A)")
+        ax.barh(y, held_means, height=h_b, color=EMERALD, label="Held-Out (Family B)")
+        bars = ax.barh(y + h_b, sealed_means, height=h_b, color=CYAN, label="Sealed (3rd Family)")
+        label_vals = sealed_means
+    else:
+        h_b = 0.36
+        ax.barh(y - h_b / 2, dev_means, height=h_b, color=VIOLET, alpha=0.82, label="Dev Templates (Family A)")
+        bars = ax.barh(y + h_b / 2, held_means, height=h_b, color=EMERALD, label="Held-Out Templates (Family B)")
+        label_vals = held_means
     ax.set_yticks(y)
     ax.set_yticklabels([METHOD_LABELS[m] for m in methods], fontsize=8.3)
     ax.invert_yaxis()
-    ax.set_xlim(0, 110)
+    ax.set_xlim(0, 112)
     ax.set_xlabel("5-Regime Macro Calibrated Accuracy (%)")
-    ax.set_title("Dev vs. Held-Out Template Generalization", fontweight="bold")
+    ax.set_title("Dev vs. Held-Out vs. Sealed Family Generalization", fontweight="bold")
     ax.grid(axis="x", color=GRID_COL, linestyle="--", alpha=0.6)
     ax.legend(
         loc="upper center",
         bbox_to_anchor=(0.5, -0.14),
-        ncol=2,
+        ncol=3 if has_sealed else 2,
         facecolor=DARK_BG,
         edgecolor=GRID_COL,
         labelcolor=TEXT_COL,
-        fontsize=8.3,
+        fontsize=8.0,
     )
-    for bar, val in zip(bars, held_means, strict=True):
-        ax.text(min(105, val + 1.8), bar.get_y() + bar.get_height() / 2, f"{val:.1f}%", va="center", color=TEXT_COL, fontsize=7.8, fontweight="bold")
+    for bar, val in zip(bars, label_vals, strict=True):
+        ax.text(min(106, val + 1.5), bar.get_y() + bar.get_height() / 2, f"{val:.1f}%", va="center", color=TEXT_COL, fontsize=7.5, fontweight="bold")
 
     # Right: Contradiction Recall (contradiction_audit) vs Calibrated Abstention (unanswerable_boundary)
     ax2 = axes[1]
@@ -471,7 +481,8 @@ def make_budget_pareto_diagram(summary: dict[str, Any], out_path: pathlib.Path) 
 
     ax.set_xlabel("Mean Tokens Read per Query")
     ax.set_ylabel("Held-Out Macro Calibrated Accuracy (%)")
-    ax.set_title("Matched-Budget Pareto Curves (B = 200, 300, 450, 1200)", fontweight="bold")
+    b_str = ", ".join(budgets)
+    ax.set_title(f"Matched-Budget Pareto Curves (B = {b_str})", fontweight="bold")
     ax.grid(color=GRID_COL, linestyle="--", alpha=0.6)
     ax.legend(facecolor=DARK_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL, fontsize=7.8, loc="lower right")
 

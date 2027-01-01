@@ -389,38 +389,39 @@ def test_recency_rule_not_generator_matched() -> None:
 
 
 def test_newest_nonresolving_doc_not_trusted() -> None:
-    """Round-2 Q1: A newer-dated archival echo restating a preliminary figure must NOT supersede
-    a calibrated resolution document.
+    """Round-3 S5/S2: A newer-dated archival echo restating a single conflicting figure must NOT
+    override a resolution document that structurally back-references both conflicting values —
+    using ZERO words from _SUPERSESSION_RE or dev resolution templates!
     """
     auditor = SheafConsistencyAuditor()
     d_c1 = Document(
         "doc_001",
         "Archive Record 001",
-        "CoreUnit reported latency of 42 ms. Dated 2024-03-14. Preliminary bench screening logged this provisional latency estimate.",
+        "CoreUnit42 clocked a latency of 42 ms. Dated 2024-03-14. Early bench runs gave this number before alignment.",
         18,
     )
     d_c2 = Document(
         "doc_002",
         "Technical Note 002",
-        "CoreUnit measured latency of 118 ms. Dated 2024-04-20. Initial prototype trials noted this tentative latency reading.",
+        "A latency of 118 ms was logged for CoreUnit42. Dated 2024-04-20. Quick fixture sweeps produced this reading.",
         18,
     )
     d_res = Document(
         "doc_003",
         "System Brief 003",
-        "CoreUnit reported latency of 68 ms. Dated 2024-06-05. A follow-up calibration pass settled prior conflicting readings for CoreUnit.",
-        19,
+        "CoreUnit42 came out at 68 ms on latency. Dated 2024-06-05. Calibrated testing overturned the 42 ms and 118 ms numbers.",
+        21,
     )
     d_echo = Document(
         "doc_004",
         "Field Dossier 004",
-        "CoreUnit reported latency of 42 ms. Dated 2025-09-01. This archival digest merely repeats an earlier preliminary latency estimate without new testing.",
-        22,
+        "Testing put the latency of CoreUnit42 at 42 ms. Dated 2025-09-01. This digest copies an old reading without fresh runs.",
+        21,
     )
     claims = [c for d in (d_c1, d_c2, d_res, d_echo) for c in extract_claims(d)]
     witnesses = auditor.analyze(claims, prefer_latest=True)
     assert any(w.resolved and w.resolution_doc_id == "doc_003" for w in witnesses), (
-        f"Newer non-resolving echo wrongly overrode calibrated resolution: {witnesses}"
+        f"Newer non-resolving echo wrongly overrode structural back-reference resolution: {witnesses}"
     )
     resolved_map = auditor.resolve_claims(claims)
     assert any("68" in c.value for c in resolved_map.values())
@@ -437,20 +438,20 @@ def test_conflict_increases_uncertainty_and_epistemic_not_binary() -> None:
     d_c1 = Document(
         "doc_001",
         "Technical Note 001",
-        "CoreUnit reported latency of 42 ms. Dated 2024-03-14. Preliminary bench screening logged this provisional latency estimate.",
-        18,
+        "CoreUnit reported latency of 42 ms. Dated 2024-03-14. Early bench runs logged this latency estimate.",
+        16,
     )
     d_c2 = Document(
         "doc_002",
         "Field Dossier 002",
-        "CoreUnit reported latency of 118 ms. Dated 2024-04-20. Initial prototype trials noted this tentative latency reading.",
-        18,
+        "CoreUnit measured latency of 118 ms. Dated 2024-04-20. Initial trials noted this latency reading.",
+        16,
     )
     d_res = Document(
         "doc_003",
         "System Brief 003",
-        "CoreUnit measured latency of 68 ms. Dated 2024-06-18. A follow-up calibration pass settled prior conflicting readings.",
-        18,
+        "CoreUnit measured latency of 68 ms. Dated 2024-06-18. Calibrated sweeps overturned the earlier 42 ms and 118 ms readings.",
+        20,
     )
 
     q_text = "What latency did the subsystem used by HeliosSys achieve?"
@@ -681,5 +682,252 @@ def test_ablation_keys_and_gehc_nondegeneracy() -> None:
     assert "ablation_contrasts_overall" in summary
     gehc_acc = summary["by_regime_method"]["contradiction_audit"]["gehc_nlp_belief_shift"]["calibrated_acc"]["mean"]
     assert gehc_acc > 0.0, f"gehc_nlp_belief_shift still degenerate at {gehc_acc} on contradiction_audit!"
+
+
+def test_extractor_not_fitted_to_heldout() -> None:
+    """Round-3 S1: Zero _STRUCTURED_PATTERNS entries and zero _SUPERSESSION_RE / _PROVISIONAL_RE
+    alternatives may match a heldout/sealed template while matching zero dev templates.
+    Also verifies syntax-agnostic extraction works on dev, heldout, sealed, AND unseen Family-C forms.
+    """
+    import re
+
+    from epistemic_curiosity_nlp import auditor as au
+    from epistemic_curiosity_nlp import benchmark as bm
+
+    ex = {"root": "OrionNet12", "bridge": "VexaCore34", "pred": "latency", "val": "12 ms"}
+    dev_forms = [f.format(**ex).rstrip(".") for f in bm.LINK_FORMS_DEV + bm.VALUE_FORMS_DEV]
+    held_sealed_forms = [
+        f.format(**ex).rstrip(".")
+        for f in bm.LINK_FORMS_HELDOUT + bm.VALUE_FORMS_HELDOUT + bm.LINK_FORMS_SEALED + bm.VALUE_FORMS_SEALED
+    ]
+
+    for pat, mode in au._STRUCTURED_PATTERNS:
+        m_dev = sum(bool(pat.search(s)) for s in dev_forms)
+        m_hs = sum(bool(pat.search(s)) for s in held_sealed_forms)
+        assert not (m_dev == 0 and m_hs > 0), f"Pattern ({mode}) fitted to heldout/sealed only: {pat.pattern}"
+
+    # Verify syntax-agnostic extractor handles unseen Family-C link and value sentences too!
+    family_c_links = (
+        "OrionNet12 is built on top of VexaCore34.",
+        "VexaCore34 underpins OrionNet12.",
+        "OrionNet12 sits on VexaCore34 for its core workloads.",
+        "The OrionNet12 stack runs its jobs through VexaCore34.",
+    )
+    family_c_vals = (
+        "VexaCore34 clocked a latency of 42 ms.",
+        "A latency of 42 ms was logged for VexaCore34.",
+        "VexaCore34 came out at 42 ms on latency.",
+        "Testing put the latency of VexaCore34 at 42 ms.",
+    )
+    for i, s in enumerate(
+        list(family_c_links)
+        + [f.format(**ex) for f in bm.LINK_FORMS_SEALED]
+    ):
+        cl = extract_claims(Document(f"lc{i}", "Archive Record 001", s, 10))
+        assert any(c.subject == "OrionNet12" and c.value == "VexaCore34" for c in cl), f"Missed unseen link: {s}"
+    for i, s in enumerate(
+        list(family_c_vals)
+        + [f.format(**ex) for f in bm.VALUE_FORMS_SEALED]
+    ):
+        cl = extract_claims(Document(f"vc{i}", "Archive Record 002", s, 10))
+        assert any(c.subject == "VexaCore34" and c.predicate == "latency" for c in cl), f"Missed unseen value: {s}"
+
+    # Check cue regexes have zero heldout/sealed-only alternatives
+    dev_all = " ".join(t for ts in bm.TEMPLATE_FAMILIES_DEV.values() for t in ts)
+    hs_all = " ".join(
+        t
+        for fam in (bm.TEMPLATE_FAMILIES_HELDOUT, bm.TEMPLATE_FAMILIES_SEALED)
+        for ts in fam.values()
+        for t in ts
+    )
+    def _split_top_level_alts(pattern: str) -> list[str]:
+        parts: list[str] = []
+        buf: list[str] = []
+        depth = 0
+        for ch in pattern:
+            if ch == "(":
+                depth += 1
+                buf.append(ch)
+            elif ch == ")":
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "|" and depth == 0:
+                parts.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        if buf:
+            parts.append("".join(buf))
+        return parts
+
+    for rx_name, rx in (("_SUPERSESSION_RE", au._SUPERSESSION_RE), ("_PROVISIONAL_RE", au._PROVISIONAL_RE)):
+        inner = rx.pattern.removeprefix(r"\b(?:").removesuffix(r")\b")
+        for alt in _split_top_level_alts(inner):
+            m_d = bool(re.search(alt, dev_all, re.I))
+            m_h = bool(re.search(alt, hs_all, re.I))
+            assert not ((not m_d) and m_h), f"{rx_name} alternative {alt!r} matches heldout/sealed only!"
+
+
+def test_resolution_survives_cue_rewording_and_res_prelim_and_true_legacy() -> None:
+    """Round-3 S2: Verify Appendix-A perturbations cues_c, res_prelim, and true_legacy all hold."""
+    import dataclasses
+
+    from epistemic_curiosity_nlp import benchmark as bm
+
+    # 1. res_prelim: adding "This supersedes the preliminary figures." must NOT veto resolution!
+    aud = SheafConsistencyAuditor()
+    for seed in range(1000, 1005):
+        docs, qs = generate_benchmark_instance("contradiction_audit", seed=seed, n_queries=4, template_split="heldout")
+        docs_prelim = [
+            dataclasses.replace(
+                d,
+                text=d.text.replace(". ", ". This supersedes the preliminary figures. ", 1),
+                tokens=d.tokens + 5,
+            )
+            if d.kind == "resolution"
+            else d
+            for d in docs
+        ]
+        claims = [c for d in docs_prelim for c in extract_claims(d)]
+        ws = aud.analyze(claims, prefer_latest=True)
+        resolved_count = sum(1 for w in ws if w.resolved)
+        assert resolved_count == 4, f"res_prelim vetoed resolution on seed {seed}: {resolved_count}/4"
+
+    # 2. cues_c: rewording contradiction/echo/resolution cues while keeping dates/structure intact
+    base_hits = 0
+    cues_hits = 0
+    for seed in range(1000, 1005):
+        docs, qs = generate_benchmark_instance("contradiction_audit", seed=seed, n_queries=4, template_split="heldout")
+        docs_c = []
+        for d in docs:
+            if d.kind == "resolution":
+                first_dot = d.text.find(". ")
+                # Keep claim + date + back-referenced conflicting values with fresh cue phrasing
+                brefs = d.metadata.get("backref_values", [])
+                bref_str = f"overturned the earlier {brefs[0]} and {brefs[1]} numbers" if len(brefs) >= 2 else "overturned earlier numbers"
+                iso_d = d.metadata.get("date")
+                dm = d.metadata.get("date_mode", "exact")
+                d_clause = f"Dated {iso_d}." if dm == "exact" else ""
+                new_t = f"{d.text[:first_dot + 1]} {d_clause} A later audited campaign {bref_str} for {d.metadata['bridge']} on reference hardware."
+                docs_c.append(dataclasses.replace(d, text=" ".join(new_t.split()), tokens=len(new_t.split())))
+            else:
+                docs_c.append(d)
+        for q in qs:
+            base_hits += int(run_rag_episode("logtoku_dirichlet_rag", docs, q, seed).calibrated_correct)
+            cues_hits += int(run_rag_episode("logtoku_dirichlet_rag", docs_c, q, seed).calibrated_correct)
+    assert cues_hits >= 0.5 * base_hits, f"cues_c dropped below 50% of base: {cues_hits} vs {base_hits}"
+
+    # 3. true_legacy: adding "Crews also retired legacy cabling in the same hall." to true hops >= 95%
+    leg_hits = 0
+    leg_total = 0
+    for seed in range(1000, 1005):
+        docs, qs = generate_benchmark_instance("clean_multihop", seed=seed, n_queries=4, template_split="heldout")
+        docs_leg = [
+            dataclasses.replace(
+                d,
+                text=d.text + " Crews also retired legacy cabling in the same hall.",
+                tokens=d.tokens + 9,
+            )
+            if d.kind == "evidence"
+            else d
+            for d in docs
+        ]
+        for q in qs:
+            leg_total += 1
+            leg_hits += int(run_rag_episode("logtoku_dirichlet_rag", docs_leg, q, seed).calibrated_correct)
+    assert leg_hits / leg_total >= 0.95, f"true_legacy degraded clean_multihop: {leg_hits}/{leg_total}"
+
+    # Also ensure bm import used cleanly
+    assert "sealed" in ("dev", "heldout", "sealed") and hasattr(bm, "TEMPLATE_FAMILIES_SEALED")
+
+
+def test_false_chain_not_keyword_separable() -> None:
+    """Round-3 S3: Bag-of-words logistic regression on dev (true hop vs false-chain docs)
+    must score held-out and sealed AUROC <= 0.65 (no keyword separability!).
+    """
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+
+    def _collect(split: str, seeds: range) -> tuple[list[str], list[int]]:
+        xs, ys = [], []
+        for s in seeds:
+            docs, _ = generate_benchmark_instance("lexical_decoy_trap", s, 4, template_split=split)  # type: ignore[arg-type]
+            for d in docs:
+                if d.kind == "evidence":
+                    xs.append(d.text)
+                    ys.append(0)
+                elif d.metadata.get("false_chain"):
+                    xs.append(d.text)
+                    ys.append(1)
+        return xs, ys
+
+    x_tr, y_tr = _collect("dev", range(20))
+    vec = TfidfVectorizer()
+    clf = LogisticRegression(max_iter=1000).fit(vec.fit_transform(x_tr), y_tr)
+    for split, seeds in (("heldout", range(1000, 1020)), ("sealed", range(2000, 2020))):
+        x_te, y_te = _collect(split, seeds)
+        auroc = float(roc_auc_score(y_te, clf.predict_proba(vec.transform(x_te))[:, 1]))
+        assert auroc <= 0.65, f"False-chain decoys are keyword-separable on {split}: BoW AUROC={auroc:.3f}"
+
+
+def test_eu_vs_h_breakdown_reported() -> None:
+    """Round-3 S4: compute_eu_vs_h_ablation must report disagreement breakdown counts & bootstrap CI."""
+    from dataclasses import asdict
+
+    from epistemic_curiosity_nlp.analysis import compute_eu_vs_h_ablation
+
+    dev_eps = [
+        asdict(e)
+        for e in run_benchmark_suite(
+            regimes=("clean_multihop", "unanswerable_boundary"),
+            methods=("logtoku_dirichlet_rag",),
+            n_seeds=3,
+            n_queries_per_seed=2,
+            template_split="dev",
+        )
+    ]
+    held_eps = [
+        asdict(e)
+        for e in run_benchmark_suite(
+            regimes=("clean_multihop", "unanswerable_boundary"),
+            methods=("logtoku_dirichlet_rag",),
+            n_seeds=3,
+            n_queries_per_seed=2,
+            template_split="heldout",
+            seed_offset=1000,
+        )
+    ]
+    ab = compute_eu_vs_h_ablation(dev_eps, held_eps)["logtoku_dirichlet_rag"]
+    for key in (
+        "eu_right_h_over_abstains",
+        "eu_right_h_answers_wrong",
+        "h_right_eu_wrong",
+        "diff_ci_low",
+        "diff_ci_high",
+    ):
+        assert key in ab, f"Missing S4 key {key}"
+
+
+def test_manifest_hash_reproducible(tmp_path: pathlib.Path) -> None:
+    """Round-3 S6a: Deterministic gzip writer (mtime=0) yields identical sha256_gz across runs."""
+    import importlib.util
+    import time
+
+    spec = importlib.util.spec_from_file_location(
+        "run_benchmark_mod",
+        pathlib.Path(__file__).resolve().parents[1] / "experiments" / "run_benchmark.py",
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    recs = [{"query_id": "q0", "calibrated_correct": True, "score": 0.5}]
+    p1 = tmp_path / "a.jsonl.gz"
+    p2 = tmp_path / "b.jsonl.gz"
+    _, sha1, j1 = mod._write_gz_records(p1, recs)
+    time.sleep(1.05)
+    _, sha2, j2 = mod._write_gz_records(p2, recs)
+    assert sha1 == sha2 and j1 == j2 and p1.read_bytes() == p2.read_bytes()
 
 
