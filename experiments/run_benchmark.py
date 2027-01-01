@@ -157,9 +157,24 @@ def _auditor_seed_worker(args: tuple[Any, ...]) -> tuple[str, int, int, dict[str
     corpus_tokens = sum(d.tokens for d in docs)
     budget = max(120, round(corpus_tokens * budget_fraction))
     per_strat: dict[str, dict[str, Any]] = {}
+    doc_kind_by_id = {d.doc_id: d.kind for d in docs}
     for strat in strategies:
         exp = ActiveCorpusExplorer(docs, seed=seed)
         rep = exp.explore(token_budget=budget, strategy=strat)
+        # Round-5 W5: Evaluate resolution correctness STRICTLY post-hoc against doc.kind == 'resolution'
+        witnesses = rep.get("contradiction_witnesses", [])
+        n_res_correct = sum(
+            1
+            for w in witnesses
+            if bool(w.get("resolved")) and doc_kind_by_id.get(str(w.get("resolution_doc_id"))) == "resolution"
+        )
+        n_res_wrong = sum(
+            1
+            for w in witnesses
+            if bool(w.get("resolved")) and doc_kind_by_id.get(str(w.get("resolution_doc_id"))) != "resolution"
+        )
+        rep["contradictions_resolved_correct"] = n_res_correct
+        rep["contradictions_resolved_wrong"] = n_res_wrong
         rep["seed"] = seed
         rep["corpus_tokens"] = corpus_tokens
         rep.pop("trace", None)
@@ -203,10 +218,18 @@ def run_auditor_benchmark(
                 "unique_entities": iqm_bootstrap([float(r["unique_entities"]) for r in rows]),
                 "contradictions_found": iqm_bootstrap([float(r["contradictions_found"]) for r in rows]),
                 "contradictions_resolved": iqm_bootstrap([float(r["contradictions_resolved"]) for r in rows]),
+                "contradictions_resolved_correct": iqm_bootstrap(
+                    [float(r["contradictions_resolved_correct"]) for r in rows]
+                ),
+                "contradictions_resolved_wrong": iqm_bootstrap(
+                    [float(r["contradictions_resolved_wrong"]) for r in rows]
+                ),
                 "noise_docs_read_ratio": iqm_bootstrap([float(r["noise_docs_read_ratio"]) for r in rows]),
             }
 
-        target_metric = "contradictions_resolved" if regime == "contradiction_audit" else "unique_claims"
+        target_metric = (
+            "contradictions_resolved_correct" if regime == "contradiction_audit" else "unique_claims"
+        )
         contrasts: list[dict[str, Any]] = []
         a_vals = np.array([float(r[target_metric]) for r in by_strat["c_q_active"]])
         a_noise = np.array([float(r["noise_docs_read_ratio"]) for r in by_strat["c_q_active"]])
@@ -316,9 +339,10 @@ def main() -> None:
 
         frozen_th = PolicyThresholds(abstain_thresholds=abstain_map)
         prereg_payload = {
-            "protocol_version": "v0.5.0",
+            "protocol_version": "v0.6.0",
             "created_utc": started_utc,
             "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
+            "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
             "tuning_procedure": (
                 "Single unified dev-split optimizer applied identically to every gated policy: "
                 "on DEV seeds 0..N-1 (budget=1200), choose the median of the threshold plateau on "
@@ -475,13 +499,14 @@ def main() -> None:
     total_elapsed = round(time.perf_counter() - t0, 2)
 
     manifest = {
-        "protocol_version": "v0.5.0",
+        "protocol_version": "v0.6.0",
         "started_utc": started_utc,
         "finished_utc": finished_utc,
         "git": git_meta,
         "preregistration_file": args.prereg_path.name,
         "preregistration_sha256": frozen_th.prereg_sha256,
         "external_sealed_family_sha256": "a4617ed68d82d9cc3ef0cd9ac8f1300145fd728d260bd8704e5db6116d90c4f4",
+        "external_sealed_r5_sha256": "e2cbc3ff0d31939b546b4a3186f2f011bb839fa067e1b74ba60e72ad913aa7b0",
         "seeds_per_split": args.seeds,
         "queries_per_seed": args.queries_per_seed,
         "methods": list(METHODS),
@@ -526,7 +551,7 @@ def main() -> None:
     }
     (args.results_dir / "auditor_benchmark.json").write_text(json.dumps(auditor_out, indent=2), encoding="utf-8")
 
-    print(f"\n=== V0.5.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===")
+    print(f"\n=== V0.6.0 BENCHMARK COMPLETE in {total_elapsed:.1f}s ({started_utc} -> {finished_utc}) ===")
     print(f"  Git SHA: {git_meta['git_sha']} (dirty={git_meta['git_dirty']}) | Prereg SHA-256: {frozen_th.prereg_sha256}")
     print(f"  Total primary RAG episodes: {manifest['total_episodes']} (dev + heldout + heldout2, + 3 matched-budget sweeps)")
     for sp_name in ("dev", "heldout", "heldout2"):
@@ -537,7 +562,7 @@ def main() -> None:
             sel_s = "  None" if c["selective_error_auroc"] is None else f"{c['selective_error_auroc']:6.3f}"
             print(
                 f"  {m:28s} | cal={100*c['calibrated_acc']['mean']:5.1f}% "
-                f"| wrongAns={c['n_wrong_answerable']:3d} "
+                f"| wrongAll={c['n_wrong_answered']:3d} (ans={c['n_wrong_answerable']:3d}) "
                 f"| tok={c['total_tokens_read']['mean']:5.1f} "
                 f"| aurc_eu={c['aurc_eu']:.3f} "
                 f"| selAUROC={sel_s}"

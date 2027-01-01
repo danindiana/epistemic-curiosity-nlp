@@ -61,7 +61,9 @@ class ClaimTriple:
     published_ord: int | None = None  # date.toordinal() for exact recency ordering without phrase lists
     date_granularity: int = 3  # 0=day, 1=month, 2=quarter, 3=none
     is_provisional: bool = False  # True if sentence indicates copied/unchecked echo without new test
-    is_superseding: bool = False  # True if explicit erratum/retraction or structural back-reference
+    is_superseding: bool = False  # True if explicit active supersession/erratum claim
+    is_deprecated: bool = False  # True if passive 'was/has been superseded' marks this claim obsolete (W3)
+    is_body_reinforced: bool = False  # True if both link entities co-occur in surrounding doc body (W1d)
     referenced_values: tuple[str, ...] = ()  # Non-asserted rival values mentioned in same doc (S2a)
 
 

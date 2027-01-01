@@ -127,10 +127,10 @@ def _post_edit_docs(docs: list[Any], mode: str) -> list[Any]:
         h1 = {
             d.metadata.get("root"): d
             for d in docs
-            if d.kind == "evidence" and d.metadata.get("hop") == 1 and not d.metadata.get("corroboration")
+            if d.kind == "evidence" and d.metadata.get("hop") == 1 and not d.metadata.get("corroboration") and not d.metadata.get("verbatim_copy")
         }
         for d in docs:
-            if d.kind == "lexical_decoy" and d.metadata.get("false_chain") and "wrong_value" not in d.metadata:
+            if d.kind == "lexical_decoy" and d.metadata.get("false_chain") and "wrong_value" not in d.metadata and not d.metadata.get("verbatim_copy"):
                 t = h1.get(d.metadata["target_root"])
                 m1 = DATE_RE.search(d.text)
                 m2 = DATE_RE.search(t.text) if t is not None else None
@@ -138,6 +138,33 @@ def _post_edit_docs(docs: list[Any], mode: str) -> list[Any]:
                     a, b = m1.group(0), m2.group(0)
                     _set_doc_text(d, d.text.replace(a, b, 1))
                     _set_doc_text(t, t.text.replace(b, a, 1))
+    elif mode == "tt_flip":
+        # W7: Irrelevant-edit sensitivity control (swap dates of the two TRUE link documents)
+        h1 = {
+            d.metadata.get("root"): d
+            for d in docs
+            if d.kind == "evidence" and d.metadata.get("hop") == 1 and not d.metadata.get("corroboration") and not d.metadata.get("verbatim_copy")
+        }
+        for d in docs:
+            if d.kind == "evidence" and d.metadata.get("corroboration"):
+                t = h1.get(d.metadata.get("root"))
+                m1 = DATE_RE.search(d.text)
+                m2 = DATE_RE.search(t.text) if t is not None else None
+                if t is not None and m1 and m2:
+                    a, b = m1.group(0), m2.group(0)
+                    _set_doc_text(d, d.text.replace(a, b, 1))
+                    _set_doc_text(t, t.text.replace(b, a, 1))
+    elif mode == "old_superseded":
+        # W3: Passive "was later superseded" added to the OLDER conflicting report
+        for cs in by_bridge.values():
+            cs_sorted = sorted(cs, key=lambda d: str(d.metadata["date"]))
+            if cs_sorted:
+                _set_doc_text(cs_sorted[0], f"{cs_sorted[0].text} This reading was later superseded.")
+    elif mode == "echo_superseded":
+        # W3: Passive "has since been superseded" added to copy-echo
+        for d in docs:
+            if d.metadata.get("non_resolving"):
+                _set_doc_text(d, f"{d.text} That figure has since been superseded.")
     elif mode == "res_prelim":
         for d in docs:
             if d.kind == "resolution":
@@ -161,7 +188,8 @@ def _worker(args: tuple[str, str, int, str, str]) -> list[tuple[str, str, int, i
         for q in qs:
             idx.reset_online_state()
             r = ra.run_rag_episode(m, docs, q, seed, max_steps=5, token_budget=1200, index=idx, thresholds=th)
-            out.append((m, regime, int(r.calibrated_correct), int(r.abstained), int(r.wrong_answered)))
+            # X8: Disjoint partition ok + abst_not_ok + wrong == n (never double-count correct abstentions!)
+            out.append((m, regime, int(r.calibrated_correct), int(r.abstained and not r.calibrated_correct), int(r.wrong_answered)))
     return out
 
 
@@ -214,8 +242,11 @@ def main() -> None:
         ("res_noref", ("contradiction_audit",)),
         ("contra_ref", ("contradiction_audit",)),
         ("echo_ref", ("contradiction_audit",)),
+        ("old_superseded", ("contradiction_audit",)),
+        ("echo_superseded", ("contradiction_audit",)),
         ("res_prelim", ("contradiction_audit",)),
         ("fc_flip", ("lexical_decoy_trap",)),
+        ("tt_flip", ("lexical_decoy_trap",)),
         ("true_legacy", ("clean_multihop",)),
         ("val_multiquant", bm.REGIMES),
     ]

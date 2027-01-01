@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "epistemic-curiosity-nlp"
-version = "0.5.0"
+version = "0.6.0"
 description = "Curiosity-driven multi-hop RAG, Fisher-Rao + Sheaf contradiction document auditing, and a 5-regime adversarial NLP curiosity testbed."
 readme = "README.md"
 license = { file = "LICENSE" }

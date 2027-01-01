@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import functools
 import hashlib
 import json
 import math
@@ -37,9 +36,14 @@ _PROVISIONAL_RE = re.compile(
     r"carries\s+over\s+an?\s+old)\b",
     re.IGNORECASE,
 )
-# Minimal sentence-level explicit supersession cue (strictly DEV-derived, zero non-DEV words).
+# Minimal sentence-level explicit supersession cues (strictly DEV-derived root, W3 directional):
+# Active supersession ("supersedes", "superseded the prior ...") vs passive deprecation ("was later superseded").
 _SUPERSESSION_RE = re.compile(
     r"\b(?:supersed(?:e[sd]?|ing))\b",
+    re.IGNORECASE,
+)
+_PASSIVE_SUPERSEDED_RE = re.compile(
+    r"\b(?:is|was|are|were|be|been|being|get|got)\s+(?:[a-z]+\s+){0,3}superseded\b(?!\s+by\s+this\b)",
     re.IGNORECASE,
 )
 _MONTH_MAP: dict[str, int] = {
@@ -90,8 +94,8 @@ _MY_DATE_RE = re.compile(
 )
 _QUARTER_DATE_RE = re.compile(r"\bQ([1-4])\s+(\d{4})\b|\b(\d{4})\s+Q([1-4])\b", re.IGNORECASE)
 _NEGATION_RE = re.compile(
-    r"\b(?:does\s+not|did\s+not|is\s+not|was\s+not|are\s+not|were\s+not|cannot|never|"
-    r"retracted|incorrect|false\s+claim|no\s+longer|not\s+true|invalidated)\b",
+    r"\b(?:(?:does|did|is|was|are|were)\s+not|cannot|(?:never|no\s+longer)|"
+    r"retracted|incorrect|false\s+claim|not\s+true|invalidated)\b",
     re.IGNORECASE,
 )
 _SUPERSEDED_CLAUSE_RE = re.compile(
@@ -198,14 +202,17 @@ _UNIT_CONVERSIONS_LOWER: dict[str, tuple[str, float]] = {
     "gb/s": ("gb/s", 1.0),
 }
 
+# Value span capture allowing embedded decimal points (e.g., 12.5 ms, 94.5%, 1,250 ms) (W4).
+_VAL_SPAN = r"((?:[^.;]|\.(?=\d))+)"
+
 # Ordered structured claim extraction patterns (strictly generic / DEV-only;
 # ZERO held-out-specific patterns! Unseen syntactic forms are handled by the
-# syntax-agnostic entity+measure & grammatical-voice extractors below).
+# syntax-agnostic entity+measure & undirected-link extractors below).
 _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # "The <pred> of <Entity> is/was <Value>"
     (
         re.compile(
-            rf"^(?:The\s+)?{_PRED_PAT}\s+of\s+{_ENTITY_PAT}\s+(?:is|was|equals|stands\s+at)\s+([^.;]+)",
+            rf"^(?:The\s+)?{_PRED_PAT}\s+of\s+{_ENTITY_PAT}\s+(?:is|was|equals|stands\s+at)\s+{_VAL_SPAN}",
             re.IGNORECASE,
         ),
         "pred_of_subj",
@@ -213,7 +220,7 @@ _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # "<Entity>'s <pred> is/was <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}'s\s+{_PRED_PAT}\s+(?:is|was|equals)\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}'s\s+{_PRED_PAT}\s+(?:is|was|equals)\s+{_VAL_SPAN}",
         ),
         "subj_pred_val",
     ),
@@ -221,110 +228,110 @@ _STRUCTURED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             rf"^{_ENTITY_PAT}\s+(?:reported|measured|recorded|achieved|observed|demonstrated|verified|confirmed|established|has|had)\s+"
-            rf"(?:an?\s+|the\s+)?{_PRED_PAT}\s+of\s+([^.;]+)",
+            rf"(?:an?\s+|the\s+)?{_PRED_PAT}\s+of\s+{_VAL_SPAN}",
         ),
         "subj_pred_val",
     ),
     # "<Entity> has <pred> =/: <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:has|had|sets)\s+{_PRED_PAT}\s*[:=]\s*([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:has|had|sets)\s+{_PRED_PAT}\s*[:=]\s*{_VAL_SPAN}",
         ),
         "subj_pred_val",
     ),
     # "<Entity> is/was developed by <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:is|was|are|were)?\s*(?:not\s+)?developed\s+by\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:is|was|are|were)?\s*(?:not\s+)?developed\s+by\s+{_VAL_SPAN}",
         ),
         "fixed:developed_by",
     ),
     # "<Entity> is/was headquartered in <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:is|was|are|were)?\s*(?:not\s+)?headquartered\s+in\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:is|was|are|were)?\s*(?:not\s+)?headquartered\s+in\s+{_VAL_SPAN}",
         ),
         "fixed:headquartered_in",
     ),
     # "<Entity> is/was located/based in <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:is|was|are|were)?\s*(?:not\s+)?(?:located|based)\s+in\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:is|was|are|were)?\s*(?:not\s+)?(?:located|based)\s+in\s+{_VAL_SPAN}",
         ),
         "fixed:located_in",
     ),
     # "<Entity> was/is founded by <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:is|was)?\s*(?:not\s+)?founded\s+by\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:is|was)?\s*(?:not\s+)?founded\s+by\s+{_VAL_SPAN}",
         ),
         "fixed:founded_by",
     ),
     # "<Entity> was/is founded in <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:is|was)?\s*(?:not\s+)?founded\s+in\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:is|was)?\s*(?:not\s+)?founded\s+in\s+{_VAL_SPAN}",
         ),
         "fixed:founded_in",
     ),
     # "<Entity> is/was led/directed by <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:is|was)?\s*(?:not\s+)?(?:led|directed)\s+by\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:is|was)?\s*(?:not\s+)?(?:led|directed)\s+by\s+{_VAL_SPAN}",
         ),
         "fixed:led_by",
     ),
     # "<Entity> operates/runs on <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+|did\s+not\s+)?(?:operates?|runs?)\s+on\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+|did\s+not\s+)?(?:operates?|runs?)\s+on\s+{_VAL_SPAN}",
         ),
         "fixed:operates_on",
     ),
     # "<Entity> uses/utilizes <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+|did\s+not\s+)?(?:uses?|utilizes?)\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+|did\s+not\s+)?(?:uses?|utilizes?)\s+{_VAL_SPAN}",
         ),
         "fixed:uses",
     ),
     # "<Entity> achieved <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:did\s+not\s+)?achieved?\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:did\s+not\s+)?achieved?\s+{_VAL_SPAN}",
         ),
         "fixed:achieved",
     ),
     # "<Entity> requires/produces/depends on/connects to <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?(requires?|produces?|outputs?|costs?|contains?)\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?(requires?|produces?|outputs?|costs?|contains?)\s+{_VAL_SPAN}",
         ),
         "verb_pred",
     ),
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?(?:depends?\s+on|relies?\s+on)\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?(?:depends?\s+on|relies?\s+on)\s+{_VAL_SPAN}",
         ),
         "fixed:depends_on",
     ),
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?connects?\s+to\s+([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+(?:does\s+not\s+)?connects?\s+to\s+{_VAL_SPAN}",
         ),
         "fixed:connects_to",
     ),
     # "<Entity> <pred>: <Value>" or "<Entity> <pred> = <Value>"
     (
         re.compile(
-            rf"^{_ENTITY_PAT}\s+([a-z][a-z0-9_/-]{{1,28}})\s*[:=]\s*([^.;]+)",
+            rf"^{_ENTITY_PAT}\s+([a-z][a-z0-9_/-]{{1,28}})\s*[:=]\s*{_VAL_SPAN}",
         ),
         "subj_pred_val_colon",
     ),
     # "<Entity> = <Value>" (e.g., "X = 42 ms")
     (
         re.compile(
-            r"^([A-Za-z][A-Za-z0-9 _/-]{0,32}?)\s*=\s*([^.;]+)",
+            rf"^([A-Za-z][A-Za-z0-9 _/-]{{0,32}}?)\s*=\s*{_VAL_SPAN}",
         ),
         "fixed:value",
     ),
@@ -494,10 +501,19 @@ _KNOWN_ATTR_RE = re.compile(
     re.IGNORECASE,
 )
 _MEASURE_WITH_UNIT_RE = re.compile(
-    r"\b(\d+(?:\.\d+)?)\s*(%|gb/s|mb/s|kb/s|msec|ms|sec|s|us|ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g)(?=\b|[\s.,;:)]|$)",
+    r"\b(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(%|gb/s|mb/s|kb/s|msec|ms|sec|s|us|ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g)(?=\b|[\s.,;:)]|$)",
     re.IGNORECASE,
 )
 _YEAR_VAL_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_FROM_TO_SPAN_RE = re.compile(
+    r"\bfrom\s+(?P<old>\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s*(?:%|gb/s|mb/s|kb/s|msec|ms|sec|s|us|ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g))?)"
+    r"\s+to\s+(?P<new>\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s*(?:%|gb/s|mb/s|kb/s|msec|ms|sec|s|us|ghz|mhz|khz|hz|tb|gb|mb|kb|qps|ops|mw|kw|w|mm|cm|km|m|mg|kg|g))?)",
+    re.IGNORECASE,
+)
+_TRAILING_PREP_RE = re.compile(
+    r"\s+(?:for|in|on|with|to|at|during|across|under|from|as|by)\b.*$",
+    re.IGNORECASE,
+)
 # Strictly DEV-present speculative/non-assertive clause cues (zero heldout/heldout2-only words).
 _SPECULATIVE_CLAUSE_RE = re.compile(
     r"\b(?:without|targets?|roadmap|goals?|forecasts?|omitting|"
@@ -505,41 +521,29 @@ _SPECULATIVE_CLAUSE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Static DEV-derived metric -> canonical unit family table (Round-5 X9: stored as data so
+# parsing user documents never imports or generates synthetic benchmark corpora at runtime;
+# verified against DEV corpora by test_dev_metric_unit_map_matches_dev).
+_DEV_METRIC_UNIT_MAP: dict[str, frozenset[str]] = {
+    "latency": frozenset({"ms"}),
+    "throughput": frozenset({"qps"}),
+    "accuracy": frozenset({"%"}),
+    "power": frozenset({"w"}),
+    "memory": frozenset({"gb"}),
+    "bandwidth": frozenset({"gb/s"}),
+    "year": frozenset({""}),
+}
 
-@functools.lru_cache(maxsize=1)
+
 def _learn_dev_metric_unit_map() -> dict[str, frozenset[str]]:
-    """Learn canonical metric -> unit family mapping strictly from DEV benchmark value sentences (V1b)."""
-    from epistemic_curiosity_nlp.benchmark import REGIMES, generate_benchmark_instance
+    """Return the DEV-derived canonical metric -> unit family mapping (stored as static data)."""
+    return _DEV_METRIC_UNIT_MAP
 
-    learned: dict[str, set[str]] = defaultdict(set)
-    for reg in REGIMES:
-        if reg == "unanswerable_boundary":
-            continue
-        for seed in range(6):
-            docs, _ = generate_benchmark_instance(reg, seed=seed, n_queries=4, template_split="dev")
-            for doc in docs:
-                for seg in _SENTENCE_SPLIT_RE.split(doc.text.strip()):
-                    stripped = _strip_date_mentions(seg.strip())
-                    attrs = list(dict.fromkeys(m.group(1).lower() for m in _KNOWN_ATTR_RE.finditer(stripped)))
-                    if len(attrs) != 1:
-                        continue
-                    pred = attrs[0]
-                    if pred == "year":
-                        if _YEAR_VAL_RE.search(stripped):
-                            learned[pred].add("")
-                        continue
-                    unit_matches = list(_MEASURE_WITH_UNIT_RE.finditer(stripped))
-                    if len(unit_matches) == 1:
-                        m = unit_matches[0]
-                        raw_val = (
-                            f"{m.group(1)}{m.group(2)}"
-                            if m.group(2) == "%"
-                            else f"{m.group(1)} {m.group(2)}"
-                        )
-                        parsed = _parse_numeric_value(raw_val)
-                        if parsed is not None:
-                            learned[pred].add(parsed[1])
-    return {k: frozenset(v) for k, v in learned.items()}
+
+def _format_measure_match(m: re.Match[str]) -> str:
+    if m.lastindex and m.lastindex >= 2:
+        return f"{m.group(1)}{m.group(2)}" if m.group(2) == "%" else f"{m.group(1)} {m.group(2)}"
+    return m.group(1)
 
 
 def _select_best_measure_match(
@@ -549,7 +553,10 @@ def _select_best_measure_match(
     pred: str,
     allowed_units: frozenset[str] | None,
 ) -> re.Match[str] | None:
-    """Select the target measurement from a multi-quantity clause using DEV-learned unit family + locality (V1b)."""
+    """Select the target measurement from a multi-quantity clause using DEV unit family,
+    directional 'from A to B' resolution (W4), and comma sub-clause locality (V1b).
+    Refuses to guess when two same-unit measurements share a sub-clause without a transition.
+    """
     if not matches:
         return None
     if len(matches) == 1:
@@ -559,15 +566,7 @@ def _select_best_measure_match(
     if allowed_units:
         unit_filtered: list[re.Match[str]] = []
         for m in candidates:
-            if m.lastindex and m.lastindex >= 2:
-                raw_val = (
-                    f"{m.group(1)}{m.group(2)}"
-                    if m.group(2) == "%"
-                    else f"{m.group(1)} {m.group(2)}"
-                )
-            else:
-                raw_val = m.group(1)
-            parsed = _parse_numeric_value(raw_val)
+            parsed = _parse_numeric_value(_format_measure_match(m))
             if parsed is not None and parsed[1] in allowed_units:
                 unit_filtered.append(m)
         if unit_filtered:
@@ -575,13 +574,19 @@ def _select_best_measure_match(
     if len(candidates) == 1:
         return candidates[0]
 
-    # Disambiguate remaining same-unit quantities (e.g., "At 50% load, X reached 94% accuracy.")
-    # via comma sub-clause locality and character distance to the metric attribute and entity.
+    # W4: Directional "from <old> to <new>" transition — choose the resulting <new> measurement!
+    ft_m = _FROM_TO_SPAN_RE.search(stripped)
+    if ft_m is not None:
+        new_lo, new_hi = ft_m.span("new")
+        for m in candidates:
+            if m.start() >= new_lo - 1 and m.end() <= new_hi + 1:
+                return m
+
+    # Disambiguate remaining same-unit quantities across comma sub-clauses (e.g. "At 50% load, X hit 94% accuracy.")
     ent_pos = stripped.find(entity)
     pred_m = re.search(rf"\b{re.escape(pred)}\b", stripped, flags=re.IGNORECASE)
     pred_pos = pred_m.start() if pred_m else ent_pos
 
-    # Compute comma-separated sub-clause intervals
     sub_spans: list[tuple[int, int]] = []
     start = 0
     for cm in re.finditer(r",", stripped):
@@ -598,16 +603,24 @@ def _select_best_measure_match(
     ent_span = _span_idx(ent_pos)
     pred_span = _span_idx(pred_pos)
 
-    def _rank_match(m: re.Match[str]) -> tuple[int, int, int, int]:
-        m_mid = (m.start() + m.end()) // 2
-        m_span = _span_idx(m_mid)
-        same_both = 0 if (m_span == ent_span and m_span == pred_span) else 1
-        same_pred = 0 if (m_span == pred_span) else 1
-        dist_pred = abs(m_mid - pred_pos)
-        dist_ent = abs(m_mid - ent_pos)
-        return (same_both, same_pred, dist_pred, dist_ent)
+    both_span_cands = [
+        m for m in candidates if _span_idx((m.start() + m.end()) // 2) == ent_span == pred_span
+    ]
+    if len(both_span_cands) == 1:
+        return both_span_cands[0]
+    if len(both_span_cands) > 1:
+        # Two ambiguous same-unit measurements in the exact same sub-clause without 'from..to': refuse to guess!
+        return None
 
-    return min(candidates, key=_rank_match)
+    pred_span_cands = [
+        m for m in candidates if _span_idx((m.start() + m.end()) // 2) == pred_span
+    ]
+    if len(pred_span_cands) == 1:
+        return pred_span_cands[0]
+    if len(pred_span_cands) > 1:
+        return None
+
+    return None
 
 
 def _strip_date_mentions(text: str) -> str:
@@ -719,13 +732,20 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
 
     raw_segments = _SENTENCE_SPLIT_RE.split(doc.text.strip()) if doc.text.strip() else []
 
-    # Sentence-level epistemic cues (Round-3 S2b: NEVER let a sentence naming "preliminary"
-    # veto a sentence stating explicit supersession!)
-    doc_has_supersession = any(
-        bool(_SUPERSESSION_RE.search(seg)) for seg in raw_segments if seg.strip()
+    # Sentence-level epistemic cues (Round-3 S2b & Round-5 W3 directional supersession):
+    # Passive "was/is/has been superseded" marks THIS doc as deprecated (NEVER superseding,
+    # and NEVER turns off copy-echo detection!). Active "supersedes ..." marks THIS doc superseding.
+    doc_is_deprecated = any(
+        bool(_PASSIVE_SUPERSEDED_RE.search(seg)) for seg in raw_segments if seg.strip()
+    )
+    doc_has_supersession = (not doc_is_deprecated) and any(
+        bool(_SUPERSESSION_RE.search(seg)) and not bool(_PASSIVE_SUPERSEDED_RE.search(seg))
+        for seg in raw_segments
+        if seg.strip()
     )
     doc_is_copy_echo = (not doc_has_supersession) and any(
-        bool(_PROVISIONAL_RE.search(seg)) and not bool(_SUPERSESSION_RE.search(seg))
+        bool(_PROVISIONAL_RE.search(seg))
+        and not (bool(_SUPERSESSION_RE.search(seg)) and not bool(_PASSIVE_SUPERSEDED_RE.search(seg)))
         for seg in raw_segments
         if seg.strip()
     )
@@ -734,7 +754,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
     doc_unit_measures = _extract_non_date_measurements(doc.text, allow_bare_years=False)
     doc_year_measures = _extract_non_date_measurements(doc.text, allow_bare_years=True)
 
-    for raw_seg in raw_segments:
+    for seg_idx, raw_seg in enumerate(raw_segments):
         seg = raw_seg.strip()
         if not seg:
             continue
@@ -755,8 +775,18 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
         polarity = -1.0 if is_negated else 1.0
         is_authoritative = seg_is_auth and polarity > 0.0
         is_provisional = doc_is_copy_echo and not is_authoritative
-        is_superseding = (doc_has_supersession or is_authoritative) and polarity > 0.0
-        confidence = 1.5 if is_authoritative else (0.75 if is_provisional else 1.0)
+        is_deprecated = doc_is_deprecated and not is_authoritative
+        is_superseding = (doc_has_supersession or is_authoritative) and (not is_deprecated) and polarity > 0.0
+        confidence = 1.5 if is_authoritative else (0.75 if (is_provisional or is_deprecated) else 1.0)
+
+        other_text_low = " ".join(
+            raw_segments[j].lower() for j in range(len(raw_segments)) if j != seg_idx
+        )
+
+        def _is_body_reinforced(subj_s: str, val_s: str, o_low: str = other_text_low) -> bool:
+            if not o_low:
+                return False
+            return (subj_s.lower() in o_low) and (val_s.lower() in o_low)
 
         def _ref_vals_for(pred_norm: str, val_norm: str) -> tuple[str, ...]:
             pool = doc_year_measures if pred_norm == "year" else doc_unit_measures
@@ -793,6 +823,7 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                             date_granularity=doc_date_gran,
                             is_provisional=is_provisional,
                             is_superseding=is_superseding,
+                            is_deprecated=is_deprecated,
                             referenced_values=_ref_vals_for(pred_norm, val_norm),
                         )
                     )
@@ -828,6 +859,24 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
             pred_norm = _normalize_predicate(pred_raw)
             val_surface = _clean_value_surface(val_raw)
 
+            # W4: Trim trailing modifiers on structured measurements & link targets cleanly
+            if mode in {"pred_of_subj", "subj_pred_val", "subj_pred_val_colon"}:
+                ft_m = _FROM_TO_SPAN_RE.search(val_surface)
+                if ft_m is not None:
+                    val_surface = ft_m.group("new").strip()
+                elif pred_norm in _DEV_METRIC_UNIT_MAP and pred_norm != "year":
+                    m_lead = _MEASURE_WITH_UNIT_RE.match(val_surface)
+                    if m_lead is not None:
+                        val_surface = _format_measure_match(m_lead)
+                elif pred_norm == "year":
+                    y_lead = _YEAR_VAL_RE.match(val_surface)
+                    if y_lead is not None:
+                        val_surface = y_lead.group(1)
+            elif mode in {"fixed:uses", "fixed:operates_on", "fixed:depends_on", "fixed:connects_to"}:
+                trimmed = _TRAILING_PREP_RE.sub("", val_surface).strip()
+                if trimmed:
+                    val_surface = trimmed
+
             if not subj_surface or not pred_norm or not val_surface:
                 continue
             if len(subj_surface.split()) > 8 or len(pred_norm) > 40 or len(val_surface) > 120:
@@ -860,6 +909,8 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                         date_granularity=doc_date_gran,
                         is_provisional=is_provisional,
                         is_superseding=is_superseding,
+                        is_deprecated=is_deprecated,
+                        is_body_reinforced=_is_body_reinforced(subj_surface, val_surface),
                         referenced_values=_ref_vals_for(pred_norm, val_norm),
                     )
                 )
@@ -879,6 +930,8 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                 )
                 if key[0] and key[1] and key[2] and key not in seen_keys:
                     seen_keys.add(key)
+                    body_reinf = _is_body_reinforced(subj_surface, val_surface)
+                    link_conf = confidence if (pred_norm != "linked_to" or body_reinf) else 0.45
                     claims.append(
                         ClaimTriple(
                             subject=subj_surface,
@@ -887,13 +940,15 @@ def extract_claims(doc: Document) -> list[ClaimTriple]:
                             polarity=polarity,
                             doc_id=doc.doc_id,
                             span=seg[:240],
-                            confidence=confidence,
+                            confidence=link_conf,
                             is_authoritative=is_authoritative,
                             published_date=doc_date_iso,
                             published_ord=doc_date_ord,
                             date_granularity=doc_date_gran,
                             is_provisional=is_provisional,
                             is_superseding=is_superseding,
+                            is_deprecated=is_deprecated,
+                            is_body_reinforced=body_reinf,
                             referenced_values=_ref_vals_for(pred_norm, val_norm),
                         )
                     )
@@ -1053,7 +1108,7 @@ class SheafConsistencyAuditor:
         if len(by_val) <= 1:
             return []
 
-        # Representative claim per distinct value: prefer non-copy, superseding, newest dated
+        # Representative claim per distinct value: prefer non-copy, non-deprecated, active superseding, newest dated
         rep_by_val: dict[str, ClaimTriple] = {}
         refs_by_val: dict[str, set[str]] = {}
         for vk, clist in by_val.items():
@@ -1063,6 +1118,7 @@ class SheafConsistencyAuditor:
                 pool,
                 key=lambda c: (
                     0 if c.is_provisional else 1,
+                    0 if c.is_deprecated else 1,
                     1 if c.is_superseding else 0,
                     c.published_ord if c.published_ord is not None else -1,
                     c.confidence,
@@ -1073,7 +1129,10 @@ class SheafConsistencyAuditor:
             refs_by_val[vk] = {rv for c in pool for rv in c.referenced_values}
 
         val_keys = sorted(by_val.keys())
-        margin_req = 0.55
+        # W5: Under partial-corpus non-latest auditing (prefer_latest=False), a single rival
+        # back-reference (+0.6) alone must NOT prematurely resolve a 2-doc conflict before the
+        # true resolver is read; require >= 0.75 when prefer_latest=False and len(val_keys) == 2.
+        margin_req = 0.55 if (prefer_latest or len(val_keys) >= 3) else 0.75
 
         def _pairwise_margin(u: str, v: str) -> float:
             cu = rep_by_val[u]
@@ -1084,7 +1143,12 @@ class SheafConsistencyAuditor:
                 m_uv += 1.2
             elif cu.is_provisional and (not cv.is_provisional):
                 m_uv -= 1.2
-            # Explicit DEV supersession cue
+            # W3: Passive "was/has been superseded" deprecates THIS claim (-1.0)
+            if (not cu.is_deprecated) and cv.is_deprecated:
+                m_uv += 1.0
+            elif cu.is_deprecated and (not cv.is_deprecated):
+                m_uv -= 1.0
+            # Active DEV supersession cue ("supersedes ...")
             if cu.is_superseding and (not cv.is_superseding):
                 m_uv += 1.0
             elif cv.is_superseding and (not cu.is_superseding):
@@ -1094,18 +1158,20 @@ class SheafConsistencyAuditor:
                 m_uv += 0.6
             if u in refs_by_val[v]:
                 m_uv -= 0.6
-            # Recency only when explicitly requested, both are non-copy, and both are dated
+            # Recency only when explicitly requested, both are non-copy & non-deprecated, and both are dated
             if (
                 prefer_latest
                 and (not cu.is_provisional)
                 and (not cv.is_provisional)
+                and (not cu.is_deprecated)
+                and (not cv.is_deprecated)
                 and cu.published_ord is not None
                 and cv.published_ord is not None
             ):
-                    if cu.published_ord > cv.published_ord:
-                        m_uv += 1.0
-                    elif cv.published_ord > cu.published_ord:
-                        m_uv -= 1.0
+                if cu.published_ord > cv.published_ord:
+                    m_uv += 1.0
+                elif cv.published_ord > cu.published_ord:
+                    m_uv -= 1.0
             return m_uv
 
         winners = [
@@ -1146,7 +1212,10 @@ class SheafConsistencyAuditor:
         """Sum of cellular-sheaf coboundary energies across non-superseded claim groups."""
         grouped = self._group_claims(claims)
         total_energy = 0.0
-        for group in grouped.values():
+        for (_, pred_norm), group in grouped.items():
+            # X9: Skip undirected links identically to analyze() so energy == 0 when 0 contradictions
+            if pred_norm == "linked_to":
+                continue
             active = self._non_superseded(group, prefer_latest=prefer_latest)
             total_energy += _group_coboundary_energy(active)
         return float(total_energy)
