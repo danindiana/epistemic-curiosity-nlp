@@ -1,6 +1,6 @@
-"""5-regime adversarial multi-hop NLP curiosity benchmark generator (v0.4.0).
+"""5-regime adversarial multi-hop NLP curiosity benchmark generator (v0.5.0).
 
-Implements Round-1 (P1-P6), Round-2 (Q1-Q4), and Round-3 (S1b, S2a, S3, S6d) guarantees:
+Implements Round-1 (P1-P6), Round-2 (Q1-Q4), Round-3 (S1b, S2a, S3, S6d), and Round-4 (V1c, V2a, V3, V4) guarantees:
   - Opaque shuffled document IDs (doc_000, doc_001, ...).
   - Shared neutral title pool sampled uniformly across ALL document kinds
     (title-only classifier at chance; zero role or entity hints in titles).
@@ -8,16 +8,19 @@ Implements Round-1 (P1-P6), Round-2 (Q1-Q4), and Round-3 (S1b, S2a, S3, S6d) gua
     padding pool, ZERO mid-sentence truncation, and ZERO verbatim doubled
     phrases in boilerplate (length AUROC in [0.40, 0.60]).
   - Three strictly disjoint template splits: DEV (seeds 0..29), HELDOUT
-    (seeds 1000..1029), and SEALED (seeds 2000..2029) — each with 4 disjoint
-    link forms, 4 disjoint value forms, and disjoint surrounding prose.
-  - Structural contradiction resolution (S2a): resolution docs assert the
-    winning value AND explicitly back-reference the prior conflicting values
-    in a subordinate comparison clause, while non-resolving newer echoes
-    restate only one preliminary value without reconciling the pair.
-  - Non-keyword-separable false chains (S3): false-chain decoys in
-    lexical_decoy_trap are drawn from the EXACT same hop1/hop2 template pool
-    as true evidence (bag-of-words true-vs-false AUROC <= 0.65), distinguishable
-    purely by content (older 2023 competing link vs newer 2024 true link).
+    (seeds 1000..1029), and HELDOUT2 (seeds 2000..2029, renamed from 'sealed'
+    per Round-4 V1c because all in-repo templates are visible to the implementer;
+    truly sealed wordings are kept outside the repo and verified by SHA-256).
+  - Decorrelated structural back-references (V2a): ~50% of resolvers cite prior
+    conflicting values and ~50% omit them; ~50% of conflicting reports and
+    ~50% of copy-echoes also mention a rival value, drawn independently of truth.
+  - Decorrelated false chains (V3): false-chain links in lexical_decoy_trap
+    draw dates, lengths, and template indices independently of true links
+    (pairwise feature AUROC <= 0.65); true contested links are supported by a
+    second independent corroborating document from the same template pool.
+  - Orthogonally crossed contradiction factors (V4): resolution template,
+    date variant, and echo presence are crossed via randomized complete blocks
+    across seeds, with value/copy templates and back-references drawn independently.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import numpy as np
 
 from epistemic_curiosity_nlp.types import DocKind, Document, QueryTask, QueryType, RegimeName
 
-TemplateSplit = Literal["dev", "heldout", "sealed"]
+TemplateSplit = Literal["dev", "heldout", "heldout2"]
 
 REGIMES: tuple[RegimeName, ...] = (
     "clean_multihop",
@@ -159,8 +162,8 @@ _METRIC_SPECS: tuple[tuple[str, str, int, int, int], ...] = (
 )
 
 # ==============================================================================
-# Strictly disjoint claim-sentence syntactic forms across 3 splits:
-#   DEV (used for development), HELDOUT (unseen during dev), SEALED (3rd sealed family, S1b)
+# Strictly disjoint claim-sentence syntactic forms across 3 in-repo splits:
+#   DEV (used for development), HELDOUT (2nd family), HELDOUT2 (3rd family, V1c)
 # ==============================================================================
 LINK_FORMS_DEV: tuple[str, ...] = (
     "{root} uses {bridge}.",
@@ -176,7 +179,7 @@ LINK_FORMS_HELDOUT: tuple[str, ...] = (
     "Inside {root}, {bridge} provides the underlying subsystem.",
 )
 
-LINK_FORMS_SEALED: tuple[str, ...] = (
+LINK_FORMS_HELDOUT2: tuple[str, ...] = (
     "{root} routes its primary runtime through {bridge}.",
     "{bridge} supplies the compute substrate for {root}.",
     "{root} is hosted atop {bridge}.",
@@ -197,7 +200,7 @@ VALUE_FORMS_HELDOUT: tuple[str, ...] = (
     "For {bridge}, {pred} reached {val}.",
 )
 
-VALUE_FORMS_SEALED: tuple[str, ...] = (
+VALUE_FORMS_HELDOUT2: tuple[str, ...] = (
     "{bridge} posted {val} in {pred} trials.",
     "Lab sweeps put {bridge} at {val} on {pred}.",
     "In {pred} checks, {bridge} hit {val}.",
@@ -218,7 +221,7 @@ LINK_FORM_REGEXES_HELDOUT: tuple[str, ...] = (
     r"^Inside\s+[A-Z]\w+,\s+[A-Z]\w+\s+provides the underlying subsystem\.$",
 )
 
-LINK_FORM_REGEXES_SEALED: tuple[str, ...] = (
+LINK_FORM_REGEXES_HELDOUT2: tuple[str, ...] = (
     r"^[A-Z]\w+\s+routes its primary runtime through\s+[A-Z]\w+\.$",
     r"^[A-Z]\w+\s+supplies the compute substrate for\s+[A-Z]\w+\.$",
     r"^[A-Z]\w+\s+is hosted atop\s+[A-Z]\w+\.$",
@@ -239,7 +242,7 @@ VALUE_FORM_REGEXES_HELDOUT: tuple[str, ...] = (
     r"^For\s+[A-Z]\w+,\s+\w+\s+reached\s+[^.]+\.$",
 )
 
-VALUE_FORM_REGEXES_SEALED: tuple[str, ...] = (
+VALUE_FORM_REGEXES_HELDOUT2: tuple[str, ...] = (
     r"^[A-Z]\w+\s+posted\s+[^.]+\s+in\s+\w+\s+trials\.$",
     r"^Lab sweeps put\s+[A-Z]\w+\s+at\s+[^.]+\s+on\s+\w+\.$",
     r"^In\s+\w+\s+checks,\s+[A-Z]\w+\s+hit\s+[^.]+\.$",
@@ -291,10 +294,10 @@ TEMPLATE_FAMILIES_DEV: dict[str, tuple[str, ...]] = {
         "{claim} {date_clause} This catalog entry carries over an old {pred} output for {bridge} transcribed from bring-up fixture logs without independent trials; the figure lacks fresh validation from the metrology group.",
     ),
     "resolution": (
-        "{claim} {date_clause} Controlled re-testing on calibrated instruments overturned the earlier {val_c1} and {val_c2} readings for {bridge} after technicians corrected probe impedance, removed thermal drift, and verified repeatable {pred} behavior across reference suites.",
-        "{claim} {date_clause} A follow-up campaign on certified hardware replaced the conflicting {val_c1} and {val_c2} estimates for {bridge} after specialists swapped worn leads, synchronized clocks, and confirmed consistent {pred} results across controlled chambers.",
-        "{claim} {date_clause} Independent bench sweeps invalidated the prior {val_c1} and {val_c2} figures for {bridge} after engineers checked instrument linearity, stabilized rack airflow, and documented repeatable {pred} outputs across acceptance benches.",
-        "{claim} {date_clause} A second-round evaluation superseded the noisy {val_c1} and {val_c2} values for {bridge} after test teams removed fixture bias, verified sensing probes, and established steady {pred} performance under standard profiles.",
+        "{claim} {date_clause} Controlled re-testing on calibrated instruments overturned the earlier {prior_ref}readings for {bridge} after technicians corrected probe impedance, removed thermal drift, and verified repeatable {pred} behavior across reference suites.",
+        "{claim} {date_clause} A follow-up campaign on certified hardware replaced the conflicting {prior_ref}estimates for {bridge} after specialists swapped worn leads, synchronized clocks, and confirmed consistent {pred} results across controlled chambers.",
+        "{claim} {date_clause} Independent bench sweeps invalidated the prior {prior_ref}figures for {bridge} after engineers checked instrument linearity, stabilized rack airflow, and documented repeatable {pred} outputs across acceptance benches.",
+        "{claim} {date_clause} A second-round evaluation superseded the noisy {prior_ref}values for {bridge} after test teams removed fixture bias, verified sensing probes, and established steady {pred} performance under standard profiles.",
     ),
     "background": (
         "{claim} {date_clause} Facility inventory logs document standard commissioning checks across regional compute pods while site engineers maintain cabling diagrams, enclosure grounding records, airflow balance sheets, and preventive inspection schedules for routine operations.",
@@ -342,10 +345,10 @@ TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
         "{claim} {date_clause} This index record transcribes a past {pred} reading for {bridge} from early integration snapshots without controlled sweeps; the copied figure awaits formal acceptance sign-off.",
     ),
     "resolution": (
-        "{claim} {date_clause} Cross-site testing with synchronized probes overturned the earlier {val_c1} and {val_c2} figures for {bridge} across three accredited test bays, establishing steady {pred} evidence under controlled thermal and electrical conditions.",
-        "{claim} {date_clause} Rigorous acceptance runs on calibrated hardware disproved the clashing {val_c1} and {val_c2} logs for {bridge} after metrology teams audited sensor alignment, power cleanliness, and repeatability across production racks.",
-        "{claim} {date_clause} A certified reference sweep diverged from the earlier {val_c1} and {val_c2} readings for {bridge} across multi-rack validation suites under tightly regulated ambient, acoustic, and electrical laboratory baselines.",
-        "{claim} {date_clause} Formal multi-site replication on standardized fixtures corrected the prior {val_c1} and {val_c2} snapshots for {bridge}, confirming repeatable {pred} behavior after probe checks, thermal soak, and drift removal.",
+        "{claim} {date_clause} Cross-site testing with synchronized probes overturned the earlier {prior_ref}figures for {bridge} across three accredited test bays, establishing steady {pred} evidence under controlled thermal and electrical conditions.",
+        "{claim} {date_clause} Rigorous acceptance runs on calibrated hardware disproved the clashing {prior_ref}logs for {bridge} after metrology teams audited sensor alignment, power cleanliness, and repeatability across production racks.",
+        "{claim} {date_clause} A certified reference sweep diverged from the earlier {prior_ref}readings for {bridge} across multi-rack validation suites under tightly regulated ambient, acoustic, and electrical laboratory baselines.",
+        "{claim} {date_clause} Formal multi-site replication on standardized fixtures corrected the prior {prior_ref}snapshots for {bridge}, confirming repeatable {pred} behavior after probe checks, thermal soak, and drift removal.",
     ),
     "background": (
         "{claim} {date_clause} Commissioning archives confirm routine subsystem integration inside regional compute vaults while facility teams update wire maps, chassis grounding logs, ventilation logs, and preventive service calendars across regular quarters.",
@@ -356,10 +359,11 @@ TEMPLATE_FAMILIES_HELDOUT: dict[str, tuple[str, ...]] = {
 }
 
 # ==============================================================================
-# Round-3 S1b: THIRD SEALED FAMILY (committed BEFORE any extractor changes!)
-# Never read or tune extractor regexes or cue lists against these templates.
+# Round-4 V1c: Third in-repo template family renamed SEALED -> HELDOUT2
+# (because in-repo templates are visible to the implementer; truly sealed
+# auditor-held wordings stay outside the repository and are verified by SHA-256).
 # ==============================================================================
-TEMPLATE_FAMILIES_SEALED: dict[str, tuple[str, ...]] = {
+TEMPLATE_FAMILIES_HELDOUT2: dict[str, tuple[str, ...]] = {
     "hop1": (
         "{claim} {date_clause} Site wiring records document {root} channeling service jobs over {bridge} enclosures across metropolitan halls while duty engineers track optical transceivers, fan curves, bus latency, and power headroom during regular shifts.",
         "{claim} {date_clause} Fleet configuration sheets show {root} scheduling tenant workloads onto {bridge} blades inside cold-aisle rows while reliability technicians verify voltage rails, link saturation, thermal probes, and failover paths over monthly windows.",
@@ -397,10 +401,10 @@ TEMPLATE_FAMILIES_SEALED: dict[str, tuple[str, ...]] = {
         "{claim} {date_clause} This catalog note echoes a past {pred} output for {bridge} transcribed from bring-up sheets without new runs; the unvalidated figure awaits formal testing on reference hardware.",
     ),
     "resolution": (
-        "{claim} {date_clause} Thoroughly audited testing on certified instruments discarded the earlier {val_c1} and {val_c2} figures for {bridge} after engineers balanced thermal loops, replaced worn probes, and confirmed steady {pred} outputs across reference bays.",
-        "{claim} {date_clause} A complete follow-up study on calibrated racks refuted the clashing {val_c1} and {val_c2} readings for {bridge} after specialists aligned clock feeds, removed fixture offset, and verified repeatable {pred} results across test suites.",
-        "{claim} {date_clause} Accredited multi-bay sweeps superseded the prior {val_c1} and {val_c2} estimates for {bridge} after technicians checked power cleanliness, stabilized airflow, and established dependable {pred} behavior across standardized benches.",
-        "{claim} {date_clause} Independent metrology verification ruled out the noisy {val_c1} and {val_c2} values for {bridge} after validation teams audited cable loss, compensated drift, and documented consistent {pred} performance under nominal load.",
+        "{claim} {date_clause} Thoroughly audited testing on certified instruments discarded the earlier {prior_ref}figures for {bridge} after engineers balanced thermal loops, replaced worn probes, and confirmed steady {pred} outputs across reference bays.",
+        "{claim} {date_clause} A complete follow-up study on calibrated racks refuted the clashing {prior_ref}readings for {bridge} after specialists aligned clock feeds, removed fixture offset, and verified repeatable {pred} results across test suites.",
+        "{claim} {date_clause} Accredited multi-bay sweeps superseded the prior {prior_ref}estimates for {bridge} after technicians checked power cleanliness, stabilized airflow, and established dependable {pred} behavior across standardized benches.",
+        "{claim} {date_clause} Independent metrology verification ruled out the noisy {prior_ref}values for {bridge} after validation teams audited cable loss, compensated drift, and documented consistent {pred} performance under nominal load.",
     ),
     "background": (
         "{claim} {date_clause} Regional site archives note nominal rack status across metropolitan pods while facility crews maintain wiring schedules, grounding logs, airflow maps, and quarterly inspection records during standard operations.",
@@ -471,7 +475,7 @@ def _families_for_split(split: TemplateSplit) -> dict[str, tuple[str, ...]]:
         return TEMPLATE_FAMILIES_DEV
     if split == "heldout":
         return TEMPLATE_FAMILIES_HELDOUT
-    return TEMPLATE_FAMILIES_SEALED
+    return TEMPLATE_FAMILIES_HELDOUT2
 
 
 def _format_link_claim(split: TemplateSplit, idx: int, root: str, bridge: str) -> str:
@@ -480,7 +484,7 @@ def _format_link_claim(split: TemplateSplit, idx: int, root: str, bridge: str) -
     elif split == "heldout":
         forms = LINK_FORMS_HELDOUT
     else:
-        forms = LINK_FORMS_SEALED
+        forms = LINK_FORMS_HELDOUT2
     return forms[idx % len(forms)].format(root=root, bridge=bridge)
 
 
@@ -490,7 +494,7 @@ def _format_value_claim(split: TemplateSplit, idx: int, bridge: str, pred: str, 
     elif split == "heldout":
         forms = VALUE_FORMS_HELDOUT
     else:
-        forms = VALUE_FORMS_SEALED
+        forms = VALUE_FORMS_HELDOUT2
     return forms[idx % len(forms)].format(bridge=bridge, pred=pred, val=val)
 
 
@@ -616,6 +620,14 @@ def _make_background_docs(
     return docs
 
 
+_CONTRA_FACTORS: tuple[tuple[int, int, bool], ...] = tuple(
+    (tmpl_i, date_var, has_echo)
+    for tmpl_i in range(4)
+    for date_var in range(4)
+    for has_echo in (False, True)
+)
+
+
 def generate_benchmark_instance(
     regime: RegimeName,
     seed: int,
@@ -625,15 +637,23 @@ def generate_benchmark_instance(
     """Generate a complete corpus and paired query suite for one (regime, seed, template_split)."""
     if regime not in REGIMES:
         raise ValueError(f"Unknown regime: {regime!r}. Expected one of {REGIMES}.")
-    if template_split not in ("dev", "heldout", "sealed"):
+    if template_split not in ("dev", "heldout", "heldout2"):
         raise ValueError(f"Unknown template_split: {template_split!r}.")
     if n_queries < 1:
         raise ValueError("n_queries must be >= 1.")
 
     families = _families_for_split(template_split)
-    split_offsets = {"dev": 0, "heldout": 77773, "sealed": 199933}
+    split_offsets = {"dev": 0, "heldout": 77773, "heldout2": 199933}
     regime_offset = REGIMES.index(regime) * 100003 + 17 + split_offsets[template_split]
     rng = np.random.default_rng(seed * 1009 + regime_offset)
+
+    # Round-4 V4: Randomized complete block factorial crossing of (res_tmpl, date_variant, has_echo)
+    # across each 8-seed block (8 * 4 = 32 cells = 4 templates x 4 date variants x 2 echo flags)
+    # so all 32 triples appear balanced across 30 seeds while remaining orthogonal and unconfounded.
+    block_id = seed // 8
+    block_rng = np.random.default_rng(block_id * 7919 + split_offsets[template_split] + 313)
+    block_perm = block_rng.permutation(len(_CONTRA_FACTORS))
+    block_factors = [_CONTRA_FACTORS[int(i)] for i in block_perm]
 
     used_names: set[str] = set()
     draft_docs: list[_DraftDoc] = []
@@ -651,7 +671,6 @@ def generate_benchmark_instance(
     for q_idx in range(n_queries):
         q_id = f"{template_split}_{regime}_s{seed:03d}_q{q_idx:02d}"
         pred, unit, low, high, step = _METRIC_SPECS[int((q_idx + seed) % len(_METRIC_SPECS))]
-        form_idx = seed + q_idx
 
         if regime == "contradiction_audit":
             root = _sample_unique_names(rng, 1, _ROOT_SUFFIXES, used_names)[0]
@@ -671,7 +690,8 @@ def generate_benchmark_instance(
             dt_c2 = dt_c1 + datetime.timedelta(days=int(rng.integers(2, 76)))
             latest_conf = max(dt_c1, dt_c2)
 
-            date_variant = (seed + q_idx) % 4
+            # V4: Orthogonally crossed core factors + independently sampled auxiliary factors
+            res_tmpl_idx, date_variant, has_echo = block_factors[((seed % 8) * 4 + q_idx) % 32]
             if date_variant == 0:
                 dt_res = latest_conf + datetime.timedelta(days=int(rng.integers(15, 81)))
                 res_date_mode = "exact"
@@ -680,20 +700,64 @@ def generate_benchmark_instance(
                 res_date_mode = "exact"
             elif date_variant == 2:
                 dt_res = latest_conf + datetime.timedelta(days=int(rng.integers(35, 190)))
-                res_date_mode = "month" if (seed % 2 == 0) else "quarter"
+                res_date_mode = "month" if bool(rng.integers(0, 2) == 0) else "quarter"
             else:
                 dt_res = latest_conf + datetime.timedelta(days=int(rng.integers(-30, 45)))
                 res_date_mode = "none"
 
-            h1_claim = _format_link_claim(template_split, form_idx, root, bridge)
-            c1_claim = _format_value_claim(template_split, form_idx, bridge, pred, val_c1)
-            c2_claim = _format_value_claim(template_split, form_idx + 1, bridge, pred, val_c2)
-            res_claim = _format_value_claim(template_split, form_idx + 2, bridge, pred, gold_val)
+            h1_form_idx = int(rng.integers(0, 4))
+            c1_form_idx = int(rng.integers(0, 4))
+            c2_form_idx = int(rng.integers(0, 4))
+            res_form_idx = int(rng.integers(0, 4))
+            nr_form_idx = int(rng.integers(0, 4))
 
-            h1_t = families["hop1"][form_idx % len(families["hop1"])]
-            c1_t = families["contradiction"][form_idx % len(families["contradiction"])]
-            c2_t = families["contradiction"][(form_idx + 1) % len(families["contradiction"])]
-            res_t = families["resolution"][form_idx % len(families["resolution"])]
+            h1_tmpl_idx = int(rng.integers(0, len(families["hop1"])))
+            c1_tmpl_idx = int(rng.integers(0, len(families["contradiction"])))
+            c2_tmpl_idx = int(rng.integers(0, len(families["contradiction"])))
+            nr_tmpl_idx = int(rng.integers(0, len(families["non_resolving_echo"])))
+
+            # V2a: Back-reference drawn ~50/50 independently on resolvers, contradictions, and echoes!
+            res_has_backref = bool(rng.integers(0, 2) == 0)
+            c1_has_backref = bool(rng.integers(0, 2) == 0)
+            c2_has_backref = bool(rng.integers(0, 2) == 0)
+            echo_has_backref = bool(rng.integers(0, 2) == 0)
+
+            h1_claim = _format_link_claim(template_split, h1_form_idx, root, bridge)
+            c1_claim = _format_value_claim(template_split, c1_form_idx, bridge, pred, val_c1)
+            c2_claim = _format_value_claim(template_split, c2_form_idx, bridge, pred, val_c2)
+            res_claim = _format_value_claim(template_split, res_form_idx, bridge, pred, gold_val)
+
+            h1_t = families["hop1"][h1_tmpl_idx]
+            c1_t = families["contradiction"][c1_tmpl_idx]
+            c2_t = families["contradiction"][c2_tmpl_idx]
+            res_t = families["resolution"][res_tmpl_idx]
+
+            c1_text = c1_t.format(
+                claim=c1_claim,
+                bridge=bridge,
+                pred=pred,
+                date_clause=_format_date_clause(rng, dt_c1),
+            )
+            if c1_has_backref:
+                c1_text = f"{c1_text} Parallel check: {val_c2}."
+
+            c2_text = c2_t.format(
+                claim=c2_claim,
+                bridge=bridge,
+                pred=pred,
+                date_clause=_format_date_clause(rng, dt_c2),
+            )
+            if c2_has_backref:
+                c2_text = f"{c2_text} Earlier check: {val_c1}."
+
+            prior_ref = f"{val_c1} and {val_c2} " if res_has_backref else "two rival bench "
+            res_text = res_t.format(
+                claim=res_claim,
+                bridge=bridge,
+                pred=pred,
+                prior_ref=prior_ref,
+                date_clause=_format_date_clause(rng, dt_res, coarse_mode=res_date_mode),
+            )
 
             draft_docs.append(
                 _mk_doc(
@@ -711,40 +775,37 @@ def generate_benchmark_instance(
             draft_docs.append(
                 _mk_doc(
                     c1_id,
-                    c1_t.format(
-                        claim=c1_claim,
-                        bridge=bridge,
-                        pred=pred,
-                        date_clause=_format_date_clause(rng, dt_c1),
-                    ),
+                    c1_text,
                     "contradiction",
-                    {"bridge": bridge, "predicate": pred, "value": val_c1, "date": dt_c1.isoformat()},
+                    {
+                        "bridge": bridge,
+                        "predicate": pred,
+                        "value": val_c1,
+                        "date": dt_c1.isoformat(),
+                        "has_backref": c1_has_backref,
+                        "rival_value": val_c2,
+                    },
                 )
             )
             draft_docs.append(
                 _mk_doc(
                     c2_id,
-                    c2_t.format(
-                        claim=c2_claim,
-                        bridge=bridge,
-                        pred=pred,
-                        date_clause=_format_date_clause(rng, dt_c2),
-                    ),
+                    c2_text,
                     "contradiction",
-                    {"bridge": bridge, "predicate": pred, "value": val_c2, "date": dt_c2.isoformat()},
+                    {
+                        "bridge": bridge,
+                        "predicate": pred,
+                        "value": val_c2,
+                        "date": dt_c2.isoformat(),
+                        "has_backref": c2_has_backref,
+                        "rival_value": val_c1,
+                    },
                 )
             )
             draft_docs.append(
                 _mk_doc(
                     res_id,
-                    res_t.format(
-                        claim=res_claim,
-                        bridge=bridge,
-                        pred=pred,
-                        val_c1=val_c1,
-                        val_c2=val_c2,
-                        date_clause=_format_date_clause(rng, dt_res, coarse_mode=res_date_mode),
-                    ),
+                    res_text,
                     "resolution",
                     {
                         "bridge": bridge,
@@ -752,26 +813,31 @@ def generate_benchmark_instance(
                         "value": gold_val,
                         "date": dt_res.isoformat(),
                         "date_mode": res_date_mode,
-                        "backref_values": [val_c1, val_c2],
+                        "has_backref": res_has_backref,
+                        "backref_values": [val_c1, val_c2] if res_has_backref else [],
+                        "res_tmpl_idx": res_tmpl_idx,
                     },
                 )
             )
 
             nonres_id: str | None = None
-            if (seed + q_idx) % 2 == 0:
+            if has_echo:
                 nonres_id = f"q{q_idx}_nonres"
                 dt_nonres = max(dt_res, latest_conf) + datetime.timedelta(days=int(rng.integers(15, 61)))
-                nr_claim = _format_value_claim(template_split, form_idx + 3, bridge, pred, val_c1)
-                nr_t = families["non_resolving_echo"][form_idx % len(families["non_resolving_echo"])]
+                nr_claim = _format_value_claim(template_split, nr_form_idx, bridge, pred, val_c1)
+                nr_t = families["non_resolving_echo"][nr_tmpl_idx]
+                nr_text = nr_t.format(
+                    claim=nr_claim,
+                    bridge=bridge,
+                    pred=pred,
+                    date_clause=_format_date_clause(rng, dt_nonres),
+                )
+                if echo_has_backref:
+                    nr_text = f"{nr_text} Sheet also notes {val_c2}."
                 draft_docs.append(
                     _mk_doc(
                         nonres_id,
-                        nr_t.format(
-                            claim=nr_claim,
-                            bridge=bridge,
-                            pred=pred,
-                            date_clause=_format_date_clause(rng, dt_nonres),
-                        ),
+                        nr_text,
                         "contradiction",
                         {
                             "bridge": bridge,
@@ -779,6 +845,9 @@ def generate_benchmark_instance(
                             "value": val_c1,
                             "date": dt_nonres.isoformat(),
                             "non_resolving": True,
+                            "has_backref": echo_has_backref,
+                            "rival_value": val_c2,
+                            "nr_tmpl_idx": nr_tmpl_idx,
                         },
                     )
                 )
@@ -800,8 +869,15 @@ def generate_benchmark_instance(
                         "bridge": bridge,
                         "predicate": pred,
                         "resolution_tmp_id": res_id,
+                        "date_variant": date_variant,
                         "date_mode": res_date_mode,
-                        "has_nonresolving_newest": nonres_id is not None,
+                        "res_tmpl_idx": res_tmpl_idx,
+                        "nr_tmpl_idx": nr_tmpl_idx if has_echo else -1,
+                        "has_nonresolving_newest": has_echo,
+                        "res_has_backref": res_has_backref,
+                        "c1_has_backref": c1_has_backref,
+                        "c2_has_backref": c2_has_backref,
+                        "echo_has_backref": echo_has_backref if has_echo else False,
                     },
                 )
             )
@@ -813,8 +889,8 @@ def generate_benchmark_instance(
 
             hop1_id = f"q{q_idx}_hop1"
             dt_h1 = _sample_date(rng, int(rng.choice([2024, 2025])), 2, 10)
-            h1_claim = _format_link_claim(template_split, form_idx, root, bridge)
-            h1_t = families["hop1"][form_idx % len(families["hop1"])]
+            h1_claim = _format_link_claim(template_split, int(rng.integers(0, 4)), root, bridge)
+            h1_t = families["hop1"][int(rng.integers(0, len(families["hop1"])))]
             draft_docs.append(
                 _mk_doc(
                     hop1_id,
@@ -838,14 +914,16 @@ def generate_benchmark_instance(
                 dt_d = _sample_date(rng, 2024, 3, 11)
                 if d_i == 0:
                     alt_str, _ = _format_metric(pred, unit, alt_vals[0])
-                    rh_claim = _format_value_claim(template_split, form_idx + d_i, rh, pred, alt_str)
+                    rh_claim = _format_value_claim(
+                        template_split, int(rng.integers(0, 4)), rh, pred, alt_str
+                    )
                     dec_text = (
                         f"Comparative briefing discussing {root} and {bridge} {pred} targets. "
                         f"{_format_date_clause(rng, dt_d)} {rh_claim} "
                         f"Quantitative {pred} figures for {bridge} remain unpublished while laboratory staff finalize instrumentation checks, calibration scripts, and thermal chamber bookings."
                     )
                 else:
-                    dec_t = families["lexical_decoy"][(form_idx + d_i) % len(families["lexical_decoy"])]
+                    dec_t = families["lexical_decoy"][int(rng.integers(0, len(families["lexical_decoy"])))]
                     dec_text = dec_t.format(root=bridge, pred=pred, red_herring=rh)
                 draft_docs.append(
                     _mk_doc(
@@ -877,18 +955,19 @@ def generate_benchmark_instance(
             archetype = q_idx % 4
             q_decoys = []
             decoy_wrong_val: str | None = None
-            # Sample paired dates from the SAME 2024 window for true hops & false-chain decoys
-            # so marginal date/month/year distributions are identical (BoW raw AUROC <= 0.65!),
-            # while per-query content has true hop1 strictly newer than false-chain link.
-            d_pair = sorted(
-                [
-                    _sample_date(rng, 2024, 1, 11),
-                    _sample_date(rng, 2024, 1, 11),
-                ]
-            )
-            if d_pair[0] == d_pair[1]:
-                d_pair[1] = d_pair[0] + datetime.timedelta(days=int(rng.integers(5, 35)))
-            dt_false_link, dt_true_hop1 = d_pair[0], d_pair[1]
+            # Round-4 V3: Sample true-link and false-link dates COMPLETELY INDEPENDENTLY
+            # from the same 2024 distribution so false link is newer in ~50% of cases!
+            dt_true_hop1 = _sample_date(rng, 2024, 1, 11)
+            dt_true_hop1_b = _sample_date(rng, 2024, 1, 11)
+            dt_false_link = _sample_date(rng, 2024, 1, 11)
+            if dt_false_link == dt_true_hop1:
+                delta_days = int(rng.integers(1, 15))
+                if bool(rng.integers(0, 2) == 0) and dt_false_link.month < 12:
+                    dt_false_link = dt_false_link + datetime.timedelta(days=delta_days)
+                elif dt_false_link.day > delta_days:
+                    dt_false_link = dt_false_link - datetime.timedelta(days=delta_days)
+                else:
+                    dt_false_link = dt_false_link + datetime.timedelta(days=delta_days)
             dt_true_hop2 = _sample_date(rng, 2024, 1, 11)
             dt_false_val = _sample_date(rng, 2024, 1, 11)
 
@@ -914,9 +993,44 @@ def generate_benchmark_instance(
                             date_clause=_format_date_clause(rng, dt_true_hop1),
                         ),
                         "evidence",
-                        {"hop": 1, "root": root, "bridge": bridge, "date": dt_true_hop1.isoformat()},
+                        {
+                            "hop": 1,
+                            "root": root,
+                            "bridge": bridge,
+                            "date": dt_true_hop1.isoformat(),
+                            "tmpl_idx": t_i1,
+                        },
                     )
                 )
+                req_list = [hop1_id]
+                if regime == "lexical_decoy_trap":
+                    # V3: Second independent corroborating document for true link (same template pool,
+                    # independent date/form/template) so truth is identifiable via 2-vs-1 corroboration,
+                    # NOT planted date order!
+                    hop1_corrob_id = f"q{q_idx}_hop1_corrob"
+                    t_c1 = int(rng.integers(0, len(families["hop1"])))
+                    f_c1 = int(rng.integers(0, 4))
+                    draft_docs.append(
+                        _mk_doc(
+                            hop1_corrob_id,
+                            families["hop1"][t_c1].format(
+                                claim=_format_link_claim(template_split, f_c1, root, bridge),
+                                root=root,
+                                bridge=bridge,
+                                date_clause=_format_date_clause(rng, dt_true_hop1_b),
+                            ),
+                            "evidence",
+                            {
+                                "hop": 1,
+                                "root": root,
+                                "bridge": bridge,
+                                "date": dt_true_hop1_b.isoformat(),
+                                "corroboration": True,
+                                "tmpl_idx": t_c1,
+                            },
+                        )
+                    )
+                    req_list.append(hop1_corrob_id)
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
@@ -930,9 +1044,10 @@ def generate_benchmark_instance(
                         {"hop": 2, "bridge": bridge, "predicate": pred, "value": gold_val, "date": dt_true_hop2.isoformat()},
                     )
                 )
+                req_list.append(hop2_id)
                 question = f"What is the {pred} of the subsystem used by {root}?"
                 q_type: QueryType = "inference"
-                req_ids: tuple[str, ...] = (hop1_id, hop2_id)
+                req_ids: tuple[str, ...] = tuple(req_list)
                 seed_ents: tuple[str, ...] = (root,)
                 decoy_roots = [root]
                 decoy_pred = pred
@@ -945,7 +1060,8 @@ def generate_benchmark_instance(
                 decoy_wrong_val, _ = _format_metric(pred, unit, val_pair[1])
 
                 hop1_id, hop2_id, hop3_id = f"q{q_idx}_hop1", f"q{q_idx}_hop2", f"q{q_idx}_hop3"
-                h1_t = families["hop1"][int(rng.integers(0, len(families["hop1"])))]
+                t_i1 = int(rng.integers(0, len(families["hop1"])))
+                h1_t = families["hop1"][t_i1]
                 h1b_t = families["hop1"][int(rng.integers(0, len(families["hop1"])))]
                 h2_t = families["hop2"][int(rng.integers(0, len(families["hop2"])))]
                 draft_docs.append(
@@ -958,9 +1074,40 @@ def generate_benchmark_instance(
                             date_clause=_format_date_clause(rng, dt_true_hop1),
                         ),
                         "evidence",
-                        {"hop": 1, "root": root, "bridge": b1, "date": dt_true_hop1.isoformat()},
+                        {
+                            "hop": 1,
+                            "root": root,
+                            "bridge": b1,
+                            "date": dt_true_hop1.isoformat(),
+                            "tmpl_idx": t_i1,
+                        },
                     )
                 )
+                req_list = [hop1_id]
+                if regime == "lexical_decoy_trap":
+                    hop1_corrob_id = f"q{q_idx}_hop1_corrob"
+                    t_c1 = int(rng.integers(0, len(families["hop1"])))
+                    draft_docs.append(
+                        _mk_doc(
+                            hop1_corrob_id,
+                            families["hop1"][t_c1].format(
+                                claim=_format_link_claim(template_split, int(rng.integers(0, 4)), root, b1),
+                                root=root,
+                                bridge=b1,
+                                date_clause=_format_date_clause(rng, dt_true_hop1_b),
+                            ),
+                            "evidence",
+                            {
+                                "hop": 1,
+                                "root": root,
+                                "bridge": b1,
+                                "date": dt_true_hop1_b.isoformat(),
+                                "corroboration": True,
+                                "tmpl_idx": t_c1,
+                            },
+                        )
+                    )
+                    req_list.append(hop1_corrob_id)
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
@@ -987,9 +1134,10 @@ def generate_benchmark_instance(
                         {"hop": 3, "bridge": b2, "predicate": pred, "value": gold_val},
                     )
                 )
+                req_list.extend([hop2_id, hop3_id])
                 question = f"What is the {pred} of the underlying hardware component used by {root}?"
                 q_type = "inference"
-                req_ids = (hop1_id, hop2_id, hop3_id)
+                req_ids = tuple(req_list)
                 seed_ents = (root,)
                 decoy_roots = [root]
                 decoy_pred = pred
@@ -1002,7 +1150,8 @@ def generate_benchmark_instance(
                 decoy_wrong_val, _ = _format_metric("year", "", yr_pair[1])
 
                 hop1_id, hop2_id = f"q{q_idx}_hop1", f"q{q_idx}_hop2"
-                h1_t = families["hop1"][int(rng.integers(0, len(families["hop1"])))]
+                t_i1 = int(rng.integers(0, len(families["hop1"])))
+                h1_t = families["hop1"][t_i1]
                 h2_t = families["hop2"][int(rng.integers(0, len(families["hop2"])))]
                 draft_docs.append(
                     _mk_doc(
@@ -1014,9 +1163,40 @@ def generate_benchmark_instance(
                             date_clause=_format_date_clause(rng, dt_true_hop1),
                         ),
                         "evidence",
-                        {"hop": 1, "root": root, "bridge": bridge, "date": dt_true_hop1.isoformat()},
+                        {
+                            "hop": 1,
+                            "root": root,
+                            "bridge": bridge,
+                            "date": dt_true_hop1.isoformat(),
+                            "tmpl_idx": t_i1,
+                        },
                     )
                 )
+                req_list = [hop1_id]
+                if regime == "lexical_decoy_trap":
+                    hop1_corrob_id = f"q{q_idx}_hop1_corrob"
+                    t_c1 = int(rng.integers(0, len(families["hop1"])))
+                    draft_docs.append(
+                        _mk_doc(
+                            hop1_corrob_id,
+                            families["hop1"][t_c1].format(
+                                claim=_format_link_claim(template_split, int(rng.integers(0, 4)), root, bridge),
+                                root=root,
+                                bridge=bridge,
+                                date_clause=_format_date_clause(rng, dt_true_hop1_b),
+                            ),
+                            "evidence",
+                            {
+                                "hop": 1,
+                                "root": root,
+                                "bridge": bridge,
+                                "date": dt_true_hop1_b.isoformat(),
+                                "corroboration": True,
+                                "tmpl_idx": t_c1,
+                            },
+                        )
+                    )
+                    req_list.append(hop1_corrob_id)
                 draft_docs.append(
                     _mk_doc(
                         hop2_id,
@@ -1030,9 +1210,10 @@ def generate_benchmark_instance(
                         {"hop": 2, "bridge": bridge, "predicate": "year", "value": gold_val},
                     )
                 )
+                req_list.append(hop2_id)
                 question = f"What release year is reported for the platform that {root} operates on?"
                 q_type = "temporal"
-                req_ids = (hop1_id, hop2_id)
+                req_ids = tuple(req_list)
                 seed_ents = (root,)
                 decoy_roots = [root]
                 decoy_pred = "year"
@@ -1109,16 +1290,16 @@ def generate_benchmark_instance(
             if regime == "lexical_decoy_trap":
                 n_dec_for_q = 6
                 red_herrings = _sample_unique_names(rng, n_dec_for_q, _BRIDGE_SUFFIXES, used_names)
-                # S3: Sample false-chain decoys from the EXACT SAME hop1/hop2 template pool and
-                # SAME 2024 date distribution as true evidence (BoW AUROC <= 0.65!), distinguishable
-                # purely by per-query content (competing earlier link date dt_false_link < dt_true_hop1).
+                # V3: Sample false-chain decoys from the EXACT SAME hop1/hop2 template pool and
+                # INDEPENDENT 2024 dates (false link newer ~50% of the time; pairwise AUROC <= 0.65).
                 start_plain = 0
                 if decoy_wrong_val is not None and len(decoy_roots) == 1:
                     rh_false = red_herrings[0]
                     fl_id = f"q{q_idx}_lexdec_0"
                     fv_id = f"q{q_idx}_lexdec_1"
                     q_decoys.extend([fl_id, fv_id])
-                    h1_dec_t = families["hop1"][int(rng.integers(0, len(families["hop1"])))]
+                    t_dec1 = int(rng.integers(0, len(families["hop1"])))
+                    h1_dec_t = families["hop1"][t_dec1]
                     h2_dec_t = families["hop2"][int(rng.integers(0, len(families["hop2"])))]
                     draft_docs.append(
                         _mk_doc(
@@ -1135,6 +1316,7 @@ def generate_benchmark_instance(
                                 "predicate": decoy_pred,
                                 "false_chain": True,
                                 "date": dt_false_link.isoformat(),
+                                "tmpl_idx": t_dec1,
                             },
                         )
                     )
@@ -1163,7 +1345,7 @@ def generate_benchmark_instance(
 
                 for d_i in range(start_plain, n_dec_for_q):
                     dec_root = decoy_roots[d_i % len(decoy_roots)]
-                    tmpl = families["lexical_decoy"][(seed + d_i) % len(families["lexical_decoy"])]
+                    tmpl = families["lexical_decoy"][int(rng.integers(0, len(families["lexical_decoy"])))]
                     dec_id = f"q{q_idx}_lexdec_{d_i}"
                     q_decoys.append(dec_id)
                     draft_docs.append(
