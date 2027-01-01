@@ -4,6 +4,19 @@ This document tracks every internal and external adversarial scientific audit co
 
 ---
 
+## Internal Adversarial Sweep 2 (Post-Round-11) — 5-Surface Self-Red-Team of `v0.13.0` → Fixed in `v0.14.0`
+
+**Audited commit:** `de23397` (`v0.13.0`). Tested 5 surfaces targeting `E1–E10`: (A) `E1/E2` dual-clustering with long distinct headers & `Repost:` with distinct bodies, (B) `E3` 9 relational 1-hop vs. 8 appositive/self-referential head nouns, (C) `E4/E5` qualifier symmetry & 9 plain-context traps, (D) `E6/E7` same-page authority & 16 withdrawal false-positive + 10 fresh withdrawal false-negative traps, and (E) `E8/E9/E10` negation, links, 4-backtick nested fences, bare qualified Markdown KVs, and verifier tamper tests. Surfaces A & B passed `100%` (`0` failures); Surfaces C–E uncovered **4 concrete bugs (`SW7–SW10`)**, fixed in pre-registered Commit 2 (`6d5bbaf`, zero amends, `101/101` PyTest, `5/5` SymPy):
+
+| ID | Surface | Finding | `v0.14.0` Fix & Verification |
+| :--- | :---: | :--- | :--- |
+| **SW7** | C Qualifiers | Structured claims `"MarlinCore42 reported tail-end latency of 33 ms"` and `"idle-state power of 6 W"` stored `tail_end_latency` / `idle_state_power` while questions parsed `tail_latency` / `idle_power` (`None` mismatch). | **Fixed:** Added shared qualifier alias canonicalization (`tail_end→tail`, `idle_state→idle`, `sleep_state→sleep`, `standby_state→standby`, `avg/mean→average`, `max→maximum`, `min→minimum`) inside both `auditor._normalize_predicate` and `rag_agent._norm_pred`, covering prose, Markdown bare KVs, and tables (`test_r13_v0130_sweep…`). |
+| **SW8** | D Withdrawals (FP) | `5/16` withdrawal false-positive traps (`"The temperature reading above was retracted"`, `"The throughput/power/bandwidth figure above is void / should not be used / must not be cited"`, `"The 90 ms figure above was withdrawn"`) fell back to `_preceding_claim_idxs` and wrongly retracted `latency = 14 ms`. | **Fixed:** Hardened `_matching_claim_idxs` so explicit measurement values, entities, or metrics restrict strictly without fallback, guarded `_SELF_DEPRECATED_DEMO_RE` against unrelated hardware/year/plural-prior notes, stripped trailing `"by <replacement>"` agents on passive supersession, and enabled targeted metric withdrawal on multi-metric docs (`test_r13_v0130_sweep…`). |
+| **SW9** | D Withdrawals (FN) | `3/10` fresh withdrawal paraphrases (`"That latency reading is no longer trustworthy"`, `"The value listed above was entered in error"`, `"Retraction: the MarlinCore42 latency above is void"`) failed to abstain. | **Fixed:** Added `trustworthy/credible/dependable/sound`, `in error / by mistake / erroneously / miscalculated / misreported`, and explicit back-referential metric-noun anaphors (`this/that/above/here + <metric>`) while keeping bare `"the reported/current/stated <metric>"` assertions immune from self-deprecation (`test_r13_v0130_sweep…`). |
+| **SW10** | E Negation | Bare determiner negation `"No latency of 14 ms was reported by MarlinCore42"` returned `14 ms` instead of abstaining. | **Fixed:** Added bare metric/reading determiner negation (`(?<!with )no <metric/reading> of ...`) in `_value_clause_is_negated`, preserving `"with no retries needed"` and `"with no power overhead"` (`test_r13_v0130_sweep…`). |
+
+---
+
 ## Audit Round 11 — External Audit of `v0.11.0` & `v0.12.0` ([`recommendations11.md`](recommendations11.md)) → Fixed in `v0.13.0`
 
 **Audited commits:** `5ec42bb` (Round-10 report) → `2f0a6da` (`v0.11.0` pre-registered code) → `8cc79cf` (`v0.11.0` results/docs) + `a2bcd1e` (`v0.12.0` code commit).
